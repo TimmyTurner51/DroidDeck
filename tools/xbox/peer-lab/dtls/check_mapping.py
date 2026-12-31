@@ -72,6 +72,9 @@ def exchange(commands, hosts, lan, independent):
             expect(i, b"AUTHENTICATED", 20)
         print("Both peers authenticated", flush=True)
         for phase, count in (("active", 48), ("idle then resumed", 96)):
+            if count == 96:
+                idle = [int(expect(i, b"IDLE ", 80).split()[1]) for i in range(2)]
+                print("65 seconds idle, renewals", idle, flush=True)
             renewals = [int(expect(i, f"VERIFIED {count} ".encode(), 65).split()[2]) for i in range(2)]
             print(phase, count, "round trips, cumulative renewals", renewals, flush=True)
         for p in processes:

@@ -61,7 +61,13 @@ public final class QualifiedCheck {
                 System.out.println("AUTHENTICATED");
                 for(int phase=0;phase<2;phase++) {
                     int before=q.renewals();
-                    if(phase==1) Thread.sleep(21500);
+                    if(phase==1) {
+                        Thread.sleep(65000);
+                        if(q.renewals()-before<3 || !Arrays.equals(here,q.address()))
+                            throw new IOException("Idle renewals missing");
+                        System.out.println("IDLE "+(q.renewals()-before));
+                        System.out.flush();
+                    }
                     for(int i=0;i<48;i++) {
                         if(phase==0 && !accept) Thread.sleep(450);
                         byte[] data=new byte[59+i];
