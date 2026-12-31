@@ -22,10 +22,11 @@ The runner reserves the phone, checks for an existing lab package, installs the 
 The independent Java channel uses Bouncy Castle DTLS 1.2 with a one-use random PSK and ephemeral ECDH. Put Maven Central artifacts bcprov-jdk18on, bcutil-jdk18on and bctls-jdk18on version 1.87 into dtls. No dependencies or binaries are included. Run from dtls.
 
 ```powershell
-javac --release 8 -cp "*" -d classes PeerChannel.java PeerCheck.java TeredoLabTransport.java
+javac --release 8 -cp "*" -d classes PeerChannel.java PeerCheck.java TeredoLabTransport.java TeredoQualification.java QualifiedCheck.java QualificationCheck.java
 python -B check.py
 python -B check.py --direct
 python -B check_frame.py
+python -B check_qualification.py
 ```
 
 The check runs two local peers. PeerCheck also supports separate machines when a trusted orchestrator supplies the other bound port and the fresh 32-byte secret as two ASCII lines on stdin, the latter hex-encoded. Never supply a real credential. Test authentication has no relationship to Xbox endpoint readiness.
@@ -35,6 +36,23 @@ The check runs two local peers. PeerCheck also supports separate machines when a
 The direct test exercises a subset of [RFC 4380](https://www.rfc-editor.org/rfc/rfc4380.html). Both outer UDP sockets are pinned to one another on private IPv4. The peers exchange 40-byte IPv6 bubbles, then carry IPv6 UDP datagrams with DTLS inside. The server and mapped addresses encoded in the inner addresses use documentation ranges. These values are never installed as interface addresses or used as actual outer destinations. A bubble proves no identity. Only the separate DTLS handshake authenticates the lab peer.
 
 For separate machines append the fourth argument `direct` to both PeerCheck commands. Exchange the port printed by each side and the same fresh lab secret through a trusted control channel. The receiving side uses `accept` and the initiating side uses `connect`. Use the physical local and remote LAN addresses as arguments two and three. For Android, compile the classes and BC libraries into a DEX JAR using D8 with min API 28. The independent Python frame test requires Scapy and checks the transmitted bubble and the first encapsulated UDP datagram over loopback.
+
+## Public server qualification and refresh
+
+The optional two-device test contacts win1910.ipv6.microsoft.com and win10.ipv6.microsoft.com on UDP 3544 from each device. This exposes each public mapping to those servers. It uses the solicitation and advertisement format in [RFC 4380](https://www.rfc-editor.org/rfc/rfc4380.html#section-5.2.1) and clears the cone bit per [RFC 5991](https://www.rfc-editor.org/rfc/rfc5991.html). It checks source, nonce, packet structure, checksum and server prefix. A matching mapping at two distinct services is a limited stability check. It cannot establish general NAT behavior or authenticate a server or peer.
+
+Use the Java build above with the three listed JARs, Python with Scapy for offline checks, Android SDK and a reservation-aware droiddeckctl. From dtls in PowerShell, set ANDROID_HOME and supply the controller path and idle device serial in $ctl and $serial.
+
+```powershell
+jar cf peer.jar -C classes .
+java -Xmx3g -cp "$env:ANDROID_HOME\build-tools\36.1.0\lib\d8.jar" com.android.tools.r8.D8 --min-api 28 --lib "$env:ANDROID_HOME\platforms\android-35\android.jar" --output peer.dex.jar peer.jar bcprov-jdk18on-1.87.jar bcutil-jdk18on-1.87.jar bctls-jdk18on-1.87.jar
+python -B check_mapping.py --ctl $ctl --serial $serial --lan
+python -B check_mapping.py --ctl $ctl --serial $serial
+```
+
+Both modes require a private Wi-Fi /24 and distinct ports on the same public IPv4 address. Only the controller should read the peers' BOUND output. It exchanges addresses and a fresh lab key over private pipes and USB. With --lan the outer destination is the peer's private socket. Without it, the test requires NAT hairpinning through the shared public address. The latter timed out waiting for a matching bubble before DTLS. Neither mode tests peers behind separate gateways.
+
+The LAN run completed 48 authenticated round trips in three groups of 16. Between groups both sides pause for 21 seconds and refresh on the same bound socket, then synchronize before resuming. A changed mapping, missed 30-second deadline or failed refresh ends the test. This bounded check does not maintain an idle mapping indefinitely or multiplex refresh traffic with ongoing game packets.
 
 ## Association lifetime
 
@@ -48,7 +66,7 @@ The IPsec check provisions its lab associations out of band. It does not perform
 
 A Windows PC and a RedMagic 10 Pro completed 32 protected IPv4 exchanges across two active associations per run with Android's native IPsec transport. The test repeated successfully after packaging. Both Android loopback paths rejected an unprotected datagram after the sender removed its transforms. The PC used the reference implementation, not Windows Xbox services.
 
-The separate DTLS channel passed 40 round trips on Wi-Fi IPv4 and another 40 over interface-scoped IPv6 link-local. The mismatched key did not authenticate. The same LAN's IPv6 unique-local address timed out even with a stable source address. The direct Teredo-format lab ran 40 additional encrypted round trips over Wi-Fi and failed closed with mismatched keys. No public Teredo server, relay or Xbox authorization was used.
+The separate DTLS channel passed 40 round trips on Wi-Fi IPv4 and another 40 over interface-scoped IPv6 link-local. The mismatched key did not authenticate. The same LAN's IPv6 unique-local address timed out even with a stable source address. The direct Teredo-format lab ran 40 additional encrypted round trips over Wi-Fi and failed closed with mismatched keys. That synthetic run used no public Teredo server, relay or Xbox authorization.
 
 [Android IpSecManager](https://developer.android.com/reference/android/net/IpSecManager) provides socket transforms. [XboxLiveEndpointPair](https://learn.microsoft.com/en-us/uwp/api/windows.networking.xboxlive.xboxliveendpointpair) adds provider-managed path selection, peer security and lifetime. [Multiplayer Session Directory](https://learn.microsoft.com/en-us/gaming/gdk/docs/services/multiplayer/mpsd/live-mpsd-overview) supplies session and address information. The lab does not turn session data into peer credentials.
 
