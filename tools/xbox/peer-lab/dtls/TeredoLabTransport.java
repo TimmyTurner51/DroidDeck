@@ -15,6 +15,9 @@ final class TeredoLabTransport implements DatagramTransport {
     private final byte[] here, there;
     private final int src, dst;
     private final boolean responder, simultaneous;
+    static final class BubbleTimeout extends SocketTimeoutException {
+        private static final long serialVersionUID = 1L;
+    }
     private boolean confirmed;
     private int replies;
 
@@ -49,7 +52,7 @@ final class TeredoLabTransport implements DatagramTransport {
                 awaitBubble(2000);
             }
         }
-        if (!confirmed) throw new SocketTimeoutException("No direct bubble response");
+        if (!confirmed) throw new BubbleTimeout();
     }
 
     private static boolean local(InetAddress addr) {

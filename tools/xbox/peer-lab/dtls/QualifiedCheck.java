@@ -5,7 +5,7 @@ import java.net.*;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
-/** Use only with a trusted private controller. The first stdout line contains a network address. */
+/** Use only with a trusted private controller. The BOUND line contains a network address. */
 public final class QualifiedCheck {
     static byte[] decode(String s,int length) throws IOException {
         if(s==null || s.length()!=2*length) throw new IOException("control input");
@@ -73,6 +73,7 @@ public final class QualifiedCheck {
                         if (!"GO".equals(control.readLine())) throw new IOException("No barrier");
                     }
                     for(int i=0;i<16;i++) {
+                        q.address(); // Refuse to resume after an expired controller barrier.
                         byte[] data=new byte[59+i];
                         Arrays.fill(data,(byte)(phase*16+i));
                         if(!accept) p.send(data);

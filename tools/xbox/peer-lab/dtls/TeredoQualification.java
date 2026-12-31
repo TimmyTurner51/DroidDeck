@@ -130,10 +130,14 @@ public final class TeredoQualification implements Closeable {
         byte[] previous=mapping;
         mapping=null;
         byte[] fresh=observe(server);
-        if (System.nanoTime()-refreshBy>=0) throw new IOException("Refresh expired");
-        if (!Arrays.equals(previous,fresh)) throw new IOException("Mapping changed");
+        checkedRefresh(previous,fresh,refreshBy,System.nanoTime());
         mapping=fresh;
         refreshBy=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+    }
+
+    static void checkedRefresh(byte[] previous,byte[] fresh,long deadline,long now) throws IOException {
+        if (now-deadline>=0) throw new IOException("Refresh expired");
+        if (!Arrays.equals(previous,fresh)) throw new IOException("Mapping changed");
     }
 
     byte[] address() throws IOException {
