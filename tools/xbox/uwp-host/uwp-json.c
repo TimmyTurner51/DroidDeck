@@ -1185,13 +1185,14 @@ static int wjo_skip_json_value(const WCHAR *s, UINT32 len, UINT32 *pos) {
 
 /* Correlation only. An MPSD observation cannot authorize a socket. */
 typedef struct {
+    WCHAR resource[2048];
     WCHAR addresses[64][1369];
     UINT32 count;
     ULONGLONG received;
 } session_observation;
 
 static SRWLOCK observation_lock = SRWLOCK_INIT;
-static session_observation observation;
+static session_observation observations[4];
 
 static int session_fields(const WCHAR *s, UINT32 len, unsigned depth, session_observation *result)
 {
@@ -1235,8 +1236,10 @@ static int session_fields(const WCHAR *s, UINT32 len, unsigned depth, session_ob
     return pos == len;
 }
 
-int uwp_observe_session(const char *body, int size)
+int uwp_observe_session(const WCHAR *path, const char *body, int size)
 {
+    size_t n = wcscspn(path, L"?#");
+    if (!n || n >= 2048) return -1;
     int count = -1;
     session_observation *next = calloc(1, sizeof(*next));
     WCHAR *text = size > 0 ? malloc(sizeof(WCHAR) * size) : NULL;
@@ -1248,26 +1251,47 @@ int uwp_observe_session(const char *body, int size)
         }
     }
     AcquireSRWLockExclusive(&observation_lock);
-    if (count >= 0) observation = *next;
-    else memset(&observation, 0, sizeof(observation));
+    session_observation *slot = NULL, *oldest = observations;
+    for (unsigned i=0; i<4; i++) {
+        session_observation *o = &observations[i];
+        if (o->received < oldest->received) oldest = o;
+        if (wcslen(o->resource) == n && !wcsncmp(o->resource, path, n)) slot = o;
+    }
+    if (count >= 0) {
+        if (!slot) slot = oldest;
+        memcpy(next->resource, path, n * sizeof(WCHAR));
+        *slot = *next;
+    } else if (slot) memset(slot, 0, sizeof(*slot));
     ReleaseSRWLockExclusive(&observation_lock);
     free(text);
     free(next);
     return count;
 }
 
-const char *uwp_session_peer(const unsigned char *encoded, unsigned len)
+const char *uwp_session_peer(const unsigned char *encoded, unsigned len, WCHAR *resource)
 {
     const char *state = "missing";
+    unsigned matches = 0;
+    resource[0] = 0;
     AcquireSRWLockShared(&observation_lock);
-    if (observation.received && GetTickCount64()-observation.received <= 120000) {
-        state = "unmatched";
-        for (UINT32 i=0; len && i<observation.count; i++) {
-            const WCHAR *address = observation.addresses[i];
+    for (unsigned k=0; k<4; k++) {
+        const session_observation *o = &observations[k];
+        if (!o->received || GetTickCount64()-o->received > 120000) continue;
+        if (!matches) state = "unmatched";
+        for (UINT32 i=0; len && i<o->count; i++) {
+            const WCHAR *address = o->addresses[i];
             if (wcslen(address) != len) continue;
             unsigned j = 0;
             while (j<len && address[j] == encoded[j]) j++;
-            if (j == len) { state = "member"; break; }
+            if (j != len) continue;
+            if (++matches == 1) {
+                memcpy(resource, o->resource, sizeof(o->resource));
+                state = "member";
+            } else {
+                memset(resource, 0, sizeof(o->resource));
+                state = "ambiguous";
+            }
+            break;
         }
     }
     ReleaseSRWLockShared(&observation_lock);

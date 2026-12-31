@@ -9496,6 +9496,7 @@ typedef struct {
     xbl_devaddr_object *device_addr;
     xbl_ep_object *pair;
     INT32 status;
+    WCHAR session_resource[2048];
 } xbl_ep_result_object;
 
 static svc_object xbl_ept_static;
@@ -9864,12 +9865,13 @@ static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
     res->device_addr = (xbl_devaddr_object *)dev_addr;
     if (res->device_addr) svc_AddRef(&res->device_addr->base);
     if (self->requires_session) {
-        extern const char *uwp_session_peer(const unsigned char *, unsigned);
+        extern const char *uwp_session_peer(const unsigned char *, unsigned, WCHAR *);
         unsigned char encoded[1369];
         unsigned len = 0;
         if (res->device_addr && res->device_addr->snapshot_len <= 1024)
             len = base64_encode(res->device_addr->snapshot, res->device_addr->snapshot_len, encoded);
-        svc_tracef("xbl_ept session required peer=%s provider=unavailable", uwp_session_peer(encoded, len));
+        svc_tracef("xbl_ept session required peer=%s provider=unavailable",
+                   uwp_session_peer(encoded, len, res->session_resource));
         res->status = 2;
         return async_operation_iid(&svc_iid_async_op_xbl_ep_result, S_OK, res, out);
     }

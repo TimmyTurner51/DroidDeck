@@ -473,6 +473,20 @@ static HRESULT __stdcall xhr2_Open(xhr2_obj *self, const WCHAR *method, const WC
     return S_OK;
 }
 
+static int session_resource(const WCHAR *path)
+{
+    static const WCHAR *parts[] = {L"/serviceconfigs/", L"/sessiontemplates/", L"/sessions/"};
+    for (unsigned i=0; i<3; i++) {
+        size_t n = wcslen(parts[i]);
+        if (_wcsnicmp(path, parts[i], n)) return 0;
+        path += n;
+        n = wcscspn(path, L"/?#");
+        if (!n) return 0;
+        path += n;
+    }
+    return *path != L'/';
+}
+
 static int parse_http_url(const WCHAR *url, int *is_https, WCHAR *host, size_t host_cap,
                           WORD *port, WCHAR *path, size_t path_cap)
 {
@@ -721,8 +735,7 @@ static DWORD WINAPI xhr2_worker(LPVOID param)
     }
 
     session_request = is_https && port == 443 && !_wcsicmp(host, L"sessiondirectory.xboxlive.com")
-        && !_wcsnicmp(path, L"/serviceconfigs/", 16) && wcsstr(path, L"/sessiontemplates/")
-        && wcsstr(path, L"/sessions/") && (!_wcsicmp(method, L"PUT") || !_wcsicmp(method, L"GET"));
+        && session_resource(path) && (!_wcsicmp(method, L"PUT") || !_wcsicmp(method, L"GET"));
     h_sess = g_in.open(L"XboxServicesAPI/2.0", 0 /* INTERNET_OPEN_TYPE_PRECONFIG */,
                        NULL, NULL, 0);
     if (!h_sess) {
@@ -992,8 +1005,8 @@ static DWORD WINAPI xhr2_worker(LPVOID param)
                     safe_url, resp_dump);    }
 
     if (session_request && status_code != 304) {
-        extern int uwp_observe_session(const char *, int);
-        int count = uwp_observe_session(session_body, session_size);
+        extern int uwp_observe_session(const WCHAR *, const char *, int);
+        int count = uwp_observe_session(path, session_body, session_size);
         xhr2_tracef("MPSD session status=%lu member_addresses=%d", (unsigned long)status_code, count);
     }
     cb->lpVtbl->OnResponseReceived(cb, self, custom_stream ? (void *)custom_stream : (void *)mem_stream);
