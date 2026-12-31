@@ -424,15 +424,24 @@ class XboxLaunchTest(unittest.TestCase):
                            '"Server"="XboxNetApiComServer"\n' % (prefix, name) for name in classes)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            with patch('subprocess.run') as run:
-                for data in (registry, registry.lower()):
+            imports = []
+
+            def capture(argv, **kwargs):
+                path = Path(argv[4][2:].replace('\\', '/'))
+                imports.append(path.read_text(encoding='utf-16'))
+                return subprocess.CompletedProcess(argv, 0)
+
+            with patch('subprocess.run', side_effect=capture):
+                for data in (registry, registry.lower(), registry.replace('"Server"', '"Other"')):
                     (root / 'system.reg').write_text(data)
-                    xbox['register_classes']('/proton', root, {}, {'uwp-host.dll': classes})
-                run.assert_not_called()
-            (root / 'system.reg').write_text(registry.replace('"Server"', '"Other"'))
-            with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run:
-                xbox['register_classes']('/proton', root, {}, {'uwp-host.dll': classes})
-                run.assert_called_once()
+                    xbox['register_classes']('/proton', root, {}, {'uwp-host.dll': classes + ['Windows.Networking.HostName']})
+            self.assertEqual(len(imports), 3)
+            for text in imports:
+                self.assertIn('Windows.Networking.HostName]', text)
+            for name in classes:
+                self.assertNotIn(name + ']', imports[0])
+                self.assertNotIn(name + ']', imports[1])
+                self.assertIn(name + ']', imports[2])
 
     def test_uwp_classes_override_windows_data_json_to_uwp_host(self):
         json_classes = (
