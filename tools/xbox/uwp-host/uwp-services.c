@@ -9838,6 +9838,26 @@ static WORD xbl_ep_pick_local_port(WORD lower, WORD upper)
     }
     return (WORD)lower;
 }
+/* A factory lookup tests only activation, never title or peer authorization. */
+static HRESULT xbl_probe_pair_factory(void)
+{
+    static const GUID activation = {0x35,0,0,{0xc0,0,0,0,0,0,0,0x46}};
+    typedef HRESULT (WINAPI *get_factory_fn)(hstring_t, const GUID *, void **);
+    HMODULE combase = GetModuleHandleW(L"combase.dll");
+    get_factory_fn get = combase ? (get_factory_fn)(void *)GetProcAddress(combase, "RoGetActivationFactory") : NULL;
+    if (!get) return E_NOTIMPL;
+    hstring_t name = svc_string(L"Windows.Networking.XboxLive.XboxLiveEndpointPair");
+    if (!name) return E_OUTOFMEMORY;
+    IUnknown *factory = NULL;
+    HRESULT hr = get(name, &activation, (void **)&factory);
+    if (svc_delete_hstring) svc_delete_hstring(name);
+    if (SUCCEEDED(hr)) {
+        if (!factory) return E_UNEXPECTED;
+        factory->lpVtbl->Release(factory);
+    }
+    return hr;
+}
+
 static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
                                         hstring_t init_port, hstring_t acc_port, void **out)
 {
@@ -9865,6 +9885,8 @@ static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
             len = base64_encode(res->device_addr->snapshot, res->device_addr->snapshot_len, encoded);
         svc_tracef("xbl_ept session required peer=%s provider=unavailable",
                    uwp_session_peer(encoded, len, res->session_resource));
+        if (svc_trace_on > 0 && res->session_resource[0])
+            svc_tracef("xbl_ept platform pair factory hr=0x%08lx", (unsigned long)xbl_probe_pair_factory());
         res->status = 2;
         return async_operation_iid(&svc_iid_async_op_xbl_ep_result, S_OK, res, out);
     }
@@ -13523,34 +13545,41 @@ int uwp_services_lookup(const WCHAR *class_name, void **factory)
     return 0;
 }
 
-/* Wine's in-process activation path reads DllPath. Leave a complete external
- * family registered so WinRT, not this shim, performs activation and access
- * checks. Never load a DLL here or exchange private objects across providers. */
-static int xbl_has_registered_family(void)
+/* Never mix service-backed WinRT objects with private shim objects, even
+ * when the service registration is incomplete or inaccessible. */
+static int xbl_preserve_registration(void)
 {
     static const WCHAR *const names[] = {
         L"XboxLiveDeviceAddress", L"XboxLiveEndpointPair",
         L"XboxLiveEndpointPairTemplate", L"XboxLiveQualityOfServiceMeasurement"
     };
     WCHAR first[MAX_PATH] = {0};
+    int complete = 1;
     for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
         WCHAR sub[256], path[MAX_PATH] = {0};
         DWORD size = sizeof(path), type = 0;
         HKEY key;
         _snwprintf(sub, ARRAYSIZE(sub), L"Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Networking.XboxLive.%ls", names[i]);
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
-            return 0;
+        LONG opened = RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub, 0, KEY_QUERY_VALUE, &key);
+        if (opened == ERROR_FILE_NOT_FOUND || opened == ERROR_PATH_NOT_FOUND) {
+            complete = 0;
+            continue;
+        }
+        if (opened != ERROR_SUCCESS) return 1;
         LONG server = RegQueryValueExW(key, L"Server", NULL, NULL, NULL, NULL);
         LONG rc = RegQueryValueExW(key, L"DllPath", NULL, &type, (BYTE *)path, &size);
         RegCloseKey(key);
-        if (server != ERROR_FILE_NOT_FOUND || rc != ERROR_SUCCESS || type != REG_SZ ||
-            !path[0] || path[ARRAYSIZE(path)-1]) return 0;
+        if (server != ERROR_FILE_NOT_FOUND) return 1;
+        if (rc != ERROR_SUCCESS || type != REG_SZ || !path[0] || path[ARRAYSIZE(path)-1]) {
+            complete = 0;
+            continue;
+        }
         const WCHAR *base = wcsrchr(path, L'\\');
-        if (!_wcsicmp(base ? base + 1 : path, L"uwp-host.dll")) return 0;
-        if (i && _wcsicmp(first, path)) return 0;
+        if (!_wcsicmp(base ? base + 1 : path, L"uwp-host.dll")) complete = 0;
+        if (i && _wcsicmp(first, path)) complete = 0;
         if (!i) wcscpy(first, path);
     }
-    return 1;
+    return complete;
 }
 
 /* Records this host as the DLL for the networking classes it answers.
@@ -13569,7 +13598,7 @@ void uwp_services_register_networking_classes(const WCHAR *dll_path)
     size_t i;
     if (!dll_path || !dll_path[0]) return;
     if (InterlockedCompareExchange(&done, 1, 0) != 0) return;
-    int external_xbox = xbl_has_registered_family();
+    int external_xbox = xbl_preserve_registration();
     for (i = 0; i < sizeof(service_classes) / sizeof(service_classes[0]); i++) {
         const WCHAR *name = service_classes[i].class_name;
         WCHAR sub[512];

@@ -431,7 +431,8 @@ class XboxLaunchTest(unittest.TestCase):
             with patch.dict(xbox['CLASSES'], {}, clear=True), patch('subprocess.run') as run:
                 xbox['register_classes']('/proton', root, {}, {'uwp-host.dll': names[:-1]})
                 run.assert_not_called()
-        self.assertFalse(select(family, {names[0].casefold()}))
+        self.assertEqual(select(family, {names[0].casefold()}), {name.casefold() for name in names})
+        self.assertEqual(select({}, {names[-1].casefold()}), {name.casefold() for name in names})
         self.assertFalse(select(dict.fromkeys(names, r'C:\windows\system32\UWP-HOST.DLL'), set()))
         family[names[-1]] = 'other.dll'
         self.assertFalse(select(family, set()))

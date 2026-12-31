@@ -232,11 +232,11 @@ def class_paths(registry, xbox_servers=None):
 
 
 def xbox_provider_classes(installed, servers):
-    """Keep an existing WinRT DLL family together. Registration does not prove authorization."""
+    """Reserve the family for any WinRT service or one complete external DLL."""
     classes = {'windows.networking.xboxlive.xboxlive' + suffix for suffix in
                ('deviceaddress', 'endpointpair', 'endpointpairtemplate', 'qualityofservicemeasurement')}
     if classes & servers:
-        return set()
+        return classes
     paths = {key.casefold(): value.casefold() for key, value in installed.items()}
     dlls = {paths.get(key, '') for key in classes}
     if len(dlls) != 1:
