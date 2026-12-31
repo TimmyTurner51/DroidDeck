@@ -59,7 +59,9 @@ Choose one invocation for the current topology. The trusted controller passes on
 
 One reader owns the socket. It forwards pinned peer datagrams into a bounded queue, including while a solicitation is outstanding. Renewal starts 18 seconds into a 30-second lifetime. Changed mappings, expired deadlines and exhausted retries close the path. This maintains the server mapping for the life of the channel. A remote NAT can apply separate peer filtering or expiry.
 
-The check sends 48 paced encrypted exchanges, waits 65 seconds without peer data, verifies at least three renewals during that interval, then attempts 48 more exchanges on the same DTLS association. Packet loss can fail this test because application datagrams are not retransmitted.
+The check sends 48 paced encrypted exchanges, pauses payloads for 65 seconds, verifies at least three renewals during that interval, then attempts 48 more exchanges on the same DTLS association. During the pause each side sends a two-byte DTLS-protected lab keepalive every 15 seconds and checks the counterpart. Add --silent to suppress all peer packets during that pause while continuing server refreshes. Packet loss can fail this test because application datagrams are not retransmitted.
+
+On separate home and mobile hotspot connections, the shorter 21.5-second silent pause passed. During a 65-second silent pause both peers completed four server renewals each, but the PC timed out after resumption. Server renewal alone does not prove that a peer can still receive packets. The experiment does not identify where a datagram was lost. With protected peer keepalives, the same two networks completed all 96 round trips across the 65-second pause. Each peer recorded four renewals during the pause and five overall. These are single-run observations on a lab DTLS channel.
 
 ## Association lifetime
 
