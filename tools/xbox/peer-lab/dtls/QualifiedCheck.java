@@ -62,7 +62,11 @@ public final class QualifiedCheck {
                 for(int phase=0;phase<3;phase++) {
                     if(phase>0) {
                         Thread.sleep(21000);
-                        q.refreshPeer();
+                        try { q.refresh(); }
+                        catch (IOException e) {
+                            System.out.println("STOP refresh-"+e.getClass().getSimpleName());
+                            throw e;
+                        }
                         if(!Arrays.equals(here,q.address())) throw new IOException("Mapping changed");
                         System.out.println("REFRESH "+phase);
                         System.out.flush();

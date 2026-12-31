@@ -11,6 +11,7 @@ import org.bouncycastle.tls.DatagramTransport;
 final class TeredoLabTransport implements DatagramTransport {
     static final int MTU = 1280;
     private final DatagramSocket udp;
+    private final InetSocketAddress peer;
     private final byte[] here, there;
     private final int src, dst;
     private final boolean responder, simultaneous;
@@ -23,13 +24,14 @@ final class TeredoLabTransport implements DatagramTransport {
                 .putShort((short)0).putShort((short)~port).putInt(~0xc6336401).array();
     }
 
-    TeredoLabTransport(DatagramSocket socket, boolean accept, byte[] srcAddress, byte[] dstAddress) throws IOException {
+    TeredoLabTransport(DatagramSocket socket, InetSocketAddress target, boolean accept, byte[] srcAddress, byte[] dstAddress) throws IOException {
         udp = socket;
+        peer = target;
         responder = accept;
-        simultaneous = srcAddress!=null && !local(socket.getInetAddress());
-        if (!udp.isConnected()) throw new IOException("Missing peer");
+        simultaneous = srcAddress!=null && !local(peer.getAddress());
+
         if (srcAddress==null && dstAddress==null) {
-            if (!local(udp.getLocalAddress()) || !local(udp.getInetAddress()))
+            if (!local(udp.getLocalAddress()) || !local(peer.getAddress()))
                 throw new IOException("Synthetic mappings require private endpoints");
             here = address(accept ? 42001 : 42002);
             there = address(accept ? 42002 : 42001);
@@ -59,7 +61,7 @@ final class TeredoLabTransport implements DatagramTransport {
     }
     private void bubble() throws IOException {
         byte[] packet = header(59,0);
-        udp.send(new DatagramPacket(packet,packet.length));
+        udp.send(new DatagramPacket(packet,packet.length,peer));
     }
     private void awaitBubble(int ms) throws IOException {
         read(null,0,0,ms);
@@ -87,7 +89,7 @@ final class TeredoLabTransport implements DatagramTransport {
                 .putShort((short)0).put(data,offset,len);
         int check=checksum(frame);
         b.putShort(46,(short)(check==0 ? 65535 : check));
-        udp.send(new DatagramPacket(frame,frame.length));
+        udp.send(new DatagramPacket(frame,frame.length,peer));
     }
     public int receive(byte[] buf,int off,int len,int wait) throws IOException {
         return read(buf,off,len,wait>0 ? wait : 8000);
@@ -101,6 +103,7 @@ final class TeredoLabTransport implements DatagramTransport {
             udp.setSoTimeout((int)Math.max(1,TimeUnit.NANOSECONDS.toMillis(left)));
             DatagramPacket packet=new DatagramPacket(raw,raw.length);
             try { udp.receive(packet); } catch (SocketTimeoutException timeout) { return -1; }
+            if (!peer.equals(packet.getSocketAddress())) continue;
             int n=packet.getLength();
             if (n<40 || n>MTU || (raw[0]&0xf0)!=0x60 || u16(raw,4)!=n-40 || raw[7]==0 ||
                     !Arrays.equals(there,Arrays.copyOfRange(raw,8,24)) ||

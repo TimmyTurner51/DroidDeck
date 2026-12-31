@@ -55,8 +55,8 @@ public final class PeerChannel implements Closeable {
         state = State.CONNECTING;
         byte[] key = secret.clone();
         try {
-            udp.connect(peer);
-            DatagramTransport raw = directLab ? new TeredoLabTransport(udp, accept, here, there) : new UDPTransport(udp, 1280);
+            if (!directLab) udp.connect(peer);
+            DatagramTransport raw = directLab ? new TeredoLabTransport(udp, peer, accept, here, there) : new UDPTransport(udp, 1280);
             BcTlsCrypto crypto = new BcTlsCrypto(new SecureRandom());
             if (accept) {
                 TlsPSKIdentityManager ids = new TlsPSKIdentityManager() {

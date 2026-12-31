@@ -130,6 +130,7 @@ public final class TeredoQualification implements Closeable {
         byte[] previous=mapping;
         mapping=null;
         byte[] fresh=observe(server);
+        if (System.nanoTime()-refreshBy>=0) throw new IOException("Refresh expired");
         if (!Arrays.equals(previous,fresh)) throw new IOException("Mapping changed");
         mapping=fresh;
         refreshBy=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
@@ -140,21 +141,6 @@ public final class TeredoQualification implements Closeable {
         return ByteBuffer.allocate(16).putInt(0x20010000).put(server.getAddress())
                 .putShort((short)flags).put(mapping).array();
     }
-    void refreshPeer() throws IOException {
-        SocketAddress peer=socket.getRemoteSocketAddress();
-        SocketAddress local=socket.getLocalSocketAddress();
-        if (peer==null) throw new IOException("Peer missing");
-        try {
-            socket.disconnect();
-            if (!local.equals(socket.getLocalSocketAddress())) throw new IOException("Binding changed");
-            refresh();
-            socket.connect(peer);
-        } catch (IOException | RuntimeException e) {
-            close();
-            throw e;
-        }
-    }
-
     public void close() { mapping=null; socket.close(); }
 
     public static void main(String[] args) throws Exception {
