@@ -417,8 +417,8 @@ class XboxLaunchTest(unittest.TestCase):
             child.assert_not_called()
 
     def test_wine_xbox_provider_requires_one_complete_external_family(self):
-        names = [name for name in xbox['UWP_CLASSES'] if name.startswith('Windows.Networking.XboxLive.')]
-        names.append('Windows.Networking.XboxLive.XboxLiveEndpointPair')
+        names = ['Windows.Networking.XboxLive.XboxLive' + suffix for suffix in
+                 ('DeviceAddress', 'EndpointPairTemplate', 'QualityOfServiceMeasurement', 'EndpointPair')]
         select = xbox['xbox_provider_classes']
         family = {name: r'C:\windows\system32\provider.dll' for name in names}
         self.assertEqual(select(family, set()), {name.casefold() for name in names})
