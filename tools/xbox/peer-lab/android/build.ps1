@@ -6,7 +6,9 @@ $api="$sdk\platforms\android-35\android.jar"
 $bin="$sdk\build-tools\36.1.0"
 javac --release 8 -Xlint:-options -cp $api -d classes IpsecCheck.java AndroidEspChannel.java
 if ($LASTEXITCODE -ne 0) { throw "Android test build failed" }
-java -cp "$bin\lib\d8.jar" com.android.tools.r8.D8 --min-api 31 --lib $api --output . classes/org/droiddeck/peer/IpsecCheck.class classes/org/droiddeck/peer/AndroidEspChannel.class
+jar cf lab-classes.jar -C classes .
+if ($LASTEXITCODE -ne 0) { throw "Android test build failed" }
+java -cp "$bin\lib\d8.jar" com.android.tools.r8.D8 --min-api 31 --lib $api --output . lab-classes.jar
 if ($LASTEXITCODE -ne 0) { throw "Android test build failed" }
 & "$bin\aapt2.exe" link -o lab-raw.apk -I $api --manifest AndroidManifest.xml
 if ($LASTEXITCODE -ne 0) { throw "Android test build failed" }

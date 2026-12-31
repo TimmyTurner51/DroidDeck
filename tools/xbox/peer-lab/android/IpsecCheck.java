@@ -27,7 +27,7 @@ public final class IpsecCheck extends Instrumentation {
         if (new File(getTargetContext().getFilesDir(),"once").exists()) {
             try {
                 lan(getTargetContext());
-                result.putString("lan","16 bidirectional protected exchanges");
+                result.putString("lan","32 protected exchanges, idle expiry, fresh association, close verified");
             } catch(Exception e) {
                 result.putString("lan",e.getClass().getSimpleName()+": "+e.getMessage());
                 passed=0;
@@ -88,18 +88,35 @@ public final class IpsecCheck extends Instrumentation {
             InetAddress here=InetAddress.getByName(in.readLine()), there=InetAddress.getByName(in.readLine());
             int a=Integer.parseInt(in.readLine()), b=Integer.parseInt(in.readLine());
             int c=Integer.parseInt(in.readLine()), d=Integer.parseInt(in.readLine());
-            int s1=Integer.parseInt(in.readLine()), s2=Integer.parseInt(in.readLine());
-            byte[] rx=android.util.Base64.decode(in.readLine(),0);
-            byte[] tx=android.util.Base64.decode(in.readLine(),0);
-            try (AndroidEspChannel peer=new AndroidEspChannel(ctx,new InetSocketAddress(here,a),
-                         new InetSocketAddress(there,b),c,d,s1,s2,rx,tx)) {
-                for(int i=0;i<16;i++) {
-                    byte[] data=peer.receive(i==0 ? 12000 : 3500);
-                    if (data.length!=100 || data[0]!=(byte)i) throw new IOException("unexpected sequence");
-                    data[1]++;
-                    peer.send(data);
-                }
-            } finally { Arrays.fill(rx,(byte)0); Arrays.fill(tx,(byte)0); }
+            for (int generation = 0; generation < 2; generation++) {
+                int s1=Integer.parseInt(in.readLine()), s2=Integer.parseInt(in.readLine());
+                byte[] rx=android.util.Base64.decode(in.readLine(),0);
+                byte[] tx=android.util.Base64.decode(in.readLine(),0);
+                try (AndroidEspChannel peer=new AndroidEspChannel(ctx,new InetSocketAddress(here,a),
+                             new InetSocketAddress(there,b),c,d,s1,s2,rx,tx)) {
+                    if (peer.state()!=AndroidEspChannel.State.WAITING_FOR_PEER) throw new IOException("early active");
+                    try { peer.send(new byte[1]); throw new IOException("early send"); }
+                    catch (IllegalStateException expected) { }
+                    for(int i=0;i<16;i++) {
+                        byte[] data=peer.receive(i==0 ? 12000 : 3500);
+                        if (peer.state()!=AndroidEspChannel.State.ACTIVE || data.length!=100 ||
+                            data[0]!=(byte)(16*generation+i)) throw new IOException("unexpected sequence");
+                        data[1]++;
+                        peer.send(data);
+                    }
+                    if (generation == 0) {
+                        try { peer.receive(700); throw new IOException("unexpected extra packet"); }
+                        catch (SocketTimeoutException expected) { }
+                        if (peer.state()!=AndroidEspChannel.State.EXPIRED) throw new IOException("expiry");
+                    } else {
+                        peer.close();
+                        peer.close();
+                        if (peer.state()!=AndroidEspChannel.State.CLOSED) throw new IOException("close");
+                    }
+                    try { peer.send(new byte[1]); throw new IOException("late send"); }
+                    catch (SocketException expected) { }
+                } finally { Arrays.fill(rx,(byte)0); Arrays.fill(tx,(byte)0); }
+            }
         }
     }
 }

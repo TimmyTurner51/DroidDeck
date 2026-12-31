@@ -32,12 +32,14 @@ def exchange(ctl, address):
         pc, pcport = sock.getsockname()
         require(ipaddress.ip_address(pc) in ipaddress.ip_network(address + "/24", strict=False),
                 "Use devices on the same private IPv4 /24")
-        spis = secrets.SystemRandom().sample(range(1000000, 2000000000), 2)
-        keys = [secrets.token_bytes(20) for _ in range(2)]
-        tx, rx = [SecurityAssociation(ESP, spi=spi, crypt_algo="AES-GCM", crypt_key=key)
-                  for spi, key in zip(spis, keys)]
-        fields = [address, pc, app, local, outer, pcport, *spis,
-                  *(base64.b64encode(key).decode() for key in keys)]
+        spis = secrets.SystemRandom().sample(range(1000000, 2000000000), 4)
+        fields = [address, pc, app, local, outer, pcport]
+        generations = []
+        for pair in (spis[:2], spis[2:]):
+            keys = [secrets.token_bytes(20) for _ in pair]
+            generations.append([SecurityAssociation(ESP, spi=spi, crypt_algo="AES-GCM", crypt_key=key)
+                                for spi, key in zip(pair, keys)])
+            fields.extend([*pair, *(base64.b64encode(key).decode() for key in keys)])
         config = ("\n".join(map(str, fields)) + "\n").encode("ascii")
         # Send only test parameters over trusted USB. No keys in argv or log output.
         command = (f'run-as {LAB} sh -c "umask 077; mkdir -p files && '
@@ -55,23 +57,26 @@ def exchange(ctl, address):
             try:
                 time.sleep(4)
                 sock.settimeout(3)
-                last = 0
-                for i in range(16):
-                    data = bytes([i]) + secrets.token_bytes(99)
-                    packet = IP(src=pc, dst=address) / UDP(sport=local, dport=app) / data
-                    sock.send(bytes(tx.encrypt(packet)[ESP]))
-                    frame = ESP(sock.recv(2048))
-                    clear = rx.decrypt(IP(src=address, dst=pc) / frame, verify=True)
-                    require(frame.spi == spis[1] and frame.seq > last, "Unexpected ESP sequence or SPI")
-                    last = frame.seq
-                    require(clear[UDP].sport == app and clear[UDP].dport == local, "Unexpected ports")
-                    expected = bytearray(data)
-                    expected[1] = (data[1] + 1) % 256
-                    require(bytes(clear[UDP].payload) == expected, "Bad reply")
+                for generation, (tx, rx) in enumerate(generations):
+                    if generation:
+                        time.sleep(2)  # first association expires after 700 ms of silence
+                    last = 0
+                    for i in range(16 * generation, 16 * (generation + 1)):
+                        data = bytes([i]) + secrets.token_bytes(99)
+                        packet = IP(src=pc, dst=address) / UDP(sport=local, dport=app) / data
+                        sock.send(bytes(tx.encrypt(packet)[ESP]))
+                        frame = ESP(sock.recv(2048))
+                        clear = rx.decrypt(IP(src=address, dst=pc) / frame, verify=True)
+                        require(frame.spi == spis[2 * generation + 1] and frame.seq > last, "Unexpected ESP sequence or SPI")
+                        last = frame.seq
+                        require(clear[UDP].sport == app and clear[UDP].dport == local, "Unexpected ports")
+                        expected = bytearray(data)
+                        expected[1] = (data[1] + 1) % 256
+                        require(bytes(clear[UDP].payload) == expected, "Bad reply")
             finally:
                 output = child.communicate(timeout=30)[0].decode(errors="replace")
                 print(output)
-            require(child.returncode == 0 and "16 bidirectional protected exchanges" in output and
+            require(child.returncode == 0 and "32 protected exchanges, idle expiry, fresh association, close verified" in output and
                     "INSTRUMENTATION_CODE: -1" in output, "Android did not confirm success")
 
 
