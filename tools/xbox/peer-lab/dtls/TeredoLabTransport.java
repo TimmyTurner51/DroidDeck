@@ -7,7 +7,7 @@ import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import org.bouncycastle.tls.DatagramTransport;
 
-/** Direct, pinned lab peers only. No routing, relay, discovery or public qualification. */
+/** Direct, pinned lab peers only. No routing, relay or discovery. */
 final class TeredoLabTransport implements DatagramTransport {
     static final int MTU = 1280;
     private final DatagramSocket udp;
@@ -23,14 +23,19 @@ final class TeredoLabTransport implements DatagramTransport {
                 .putShort((short)0).putShort((short)~port).putInt(~0xc6336401).array();
     }
 
-    TeredoLabTransport(DatagramSocket socket, boolean accept) throws IOException {
+    TeredoLabTransport(DatagramSocket socket, boolean accept, byte[] srcAddress, byte[] dstAddress) throws IOException {
         udp = socket;
         responder = accept;
-        if (!udp.isConnected() || !local(udp.getLocalAddress()) || !local(udp.getInetAddress()))
-            throw new IOException("Requires a connected, private IPv4 pair");
-        // Model two unique external ports, even if the hosts chose identical LAN ports.
-        here = address(accept ? 42001 : 42002);
-        there = address(accept ? 42002 : 42001);
+        if (!udp.isConnected()) throw new IOException("Missing peer");
+        if (srcAddress==null && dstAddress==null) {
+            if (!local(udp.getLocalAddress()) || !local(udp.getInetAddress()))
+                throw new IOException("Synthetic mappings require private endpoints");
+            here = address(accept ? 42001 : 42002);
+            there = address(accept ? 42002 : 42001);
+        } else {
+            here = srcAddress.clone();
+            there = dstAddress.clone();
+        }
         src = accept ? 52001 : 52002;
         dst = accept ? 52002 : 52001;
         if (accept) {

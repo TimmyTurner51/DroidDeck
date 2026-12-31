@@ -24,6 +24,11 @@ public final class PeerChannel implements Closeable {
         udp = new DatagramSocket(local);
     }
 
+    PeerChannel(TeredoQualification qualified) throws IOException {
+        qualified.address();
+        udp=qualified.socket;
+    }
+
     public State state() { return state; }
     public int port() { return udp.getLocalPort(); }
 
@@ -38,6 +43,11 @@ public final class PeerChannel implements Closeable {
     }
     synchronized void establish(InetSocketAddress peer, boolean accept, byte[] secret, boolean directLab)
             throws IOException {
+        establish(peer,accept,secret,directLab,null,null);
+    }
+
+    synchronized void establish(InetSocketAddress peer, boolean accept, byte[] secret,
+                                boolean directLab, byte[] here, byte[] there) throws IOException {
         if (state != State.BOUND) throw new IllegalStateException();
         if (secret.length != 32 || peer.isUnresolved() || peer.getPort() == 0 ||
                 peer.getAddress().isAnyLocalAddress() || peer.getAddress().isMulticastAddress())
@@ -46,7 +56,7 @@ public final class PeerChannel implements Closeable {
         byte[] key = secret.clone();
         try {
             udp.connect(peer);
-            DatagramTransport raw = directLab ? new TeredoLabTransport(udp, accept) : new UDPTransport(udp, 1280);
+            DatagramTransport raw = directLab ? new TeredoLabTransport(udp, accept, here, there) : new UDPTransport(udp, 1280);
             BcTlsCrypto crypto = new BcTlsCrypto(new SecureRandom());
             if (accept) {
                 TlsPSKIdentityManager ids = new TlsPSKIdentityManager() {
