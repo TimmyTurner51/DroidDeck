@@ -76,7 +76,7 @@ def exchange(ctl, address):
             finally:
                 output = child.communicate(timeout=30)[0].decode(errors="replace")
                 print(output)
-            require(child.returncode == 0 and "32 protected exchanges, idle expiry, fresh association, close verified" in output and
+            require(child.returncode == 0 and "32 protected exchanges, idle expiry, fresh association, close and hard expiry verified" in output and
                     "INSTRUMENTATION_CODE: -1" in output, "Android did not confirm success")
 
 
