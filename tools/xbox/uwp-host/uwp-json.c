@@ -1182,6 +1182,98 @@ static int wjo_skip_json_value(const WCHAR *s, UINT32 len, UINT32 *pos) {
     return 1;
 }
 
+
+/* Correlation only. An MPSD observation cannot authorize a socket. */
+typedef struct {
+    WCHAR addresses[64][1369];
+    UINT32 count;
+    ULONGLONG received;
+} session_observation;
+
+static SRWLOCK observation_lock = SRWLOCK_INIT;
+static session_observation observation;
+
+static int session_fields(const WCHAR *s, UINT32 len, unsigned depth, session_observation *result)
+{
+    static const WCHAR *keys[] = {L"members", NULL, L"properties", L"system", L"secureDeviceAddress"};
+    UINT32 pos = 0;
+    wjo_skip_ws(s, len, &pos);
+    if (pos >= len || s[pos++] != L'{') return 0;
+    wjo_skip_ws(s, len, &pos);
+    while (pos < len && s[pos] != L'}') {
+        UINT32 start = pos, end, value;
+        if (s[pos] != L'"' || !wjo_skip_json_value(s, len, &pos)) return 0;
+        end = pos - 1;
+        wjo_skip_ws(s, len, &pos);
+        if (pos >= len || s[pos++] != L':') return 0;
+        wjo_skip_ws(s, len, &pos);
+        value = pos;
+        if (!wjo_skip_json_value(s, len, &pos) || pos == value) return 0;
+        if (!keys[depth] || (end-start-1 == wcslen(keys[depth]) &&
+            !wcsncmp(s+start+1, keys[depth], end-start-1))) {
+            if (depth < 4) {
+                if (!session_fields(s+value, pos-value, depth+1, result)) return 0;
+            } else if (s[value] == L'"' && pos-value > 2 && pos-value <= 1370) {
+                WCHAR *out;
+                if (result->count >= 64) return 0;
+                out = result->addresses[result->count++];
+                for (UINT32 i=value+1; i<pos-1; i++) {
+                    if (s[i] == L'\\' && s[i+1] == L'/') i++;
+                    *out++ = s[i];
+                }
+                *out = 0;
+            }
+        }
+        wjo_skip_ws(s, len, &pos);
+        if (pos < len && s[pos] == L'}') break;
+        if (pos >= len || s[pos++] != L',') return 0;
+        wjo_skip_ws(s, len, &pos);
+        if (pos >= len || s[pos] == L'}') return 0;
+    }
+    if (pos >= len || s[pos++] != L'}') return 0;
+    wjo_skip_ws(s, len, &pos);
+    return pos == len;
+}
+
+int uwp_observe_session(const char *body, int size)
+{
+    int count = -1;
+    session_observation *next = calloc(1, sizeof(*next));
+    WCHAR *text = size > 0 ? malloc(sizeof(WCHAR) * size) : NULL;
+    if (next && text && body) {
+        int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, body, size, text, size);
+        if (len && session_fields(text, len, 0, next)) {
+            count = next->count;
+            next->received = GetTickCount64();
+        }
+    }
+    AcquireSRWLockExclusive(&observation_lock);
+    if (count >= 0) observation = *next;
+    else memset(&observation, 0, sizeof(observation));
+    ReleaseSRWLockExclusive(&observation_lock);
+    free(text);
+    free(next);
+    return count;
+}
+
+const char *uwp_session_peer(const unsigned char *encoded, unsigned len)
+{
+    const char *state = "missing";
+    AcquireSRWLockShared(&observation_lock);
+    if (observation.received && GetTickCount64()-observation.received <= 120000) {
+        state = "unmatched";
+        for (UINT32 i=0; len && i<observation.count; i++) {
+            const WCHAR *address = observation.addresses[i];
+            if (wcslen(address) != len) continue;
+            unsigned j = 0;
+            while (j<len && address[j] == encoded[j]) j++;
+            if (j == len) { state = "member"; break; }
+        }
+    }
+    ReleaseSRWLockShared(&observation_lock);
+    return state;
+}
+
 static HRESULT wrap_scalar(HRESULT hr, void **out);
 static HRESULT wjo_hydrate_from_text(wrapped_jo *o, const WCHAR *s, UINT32 len) {
     if (!o->inner || !s || !g_create_str) return S_OK;

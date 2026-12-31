@@ -9292,6 +9292,7 @@ typedef struct {
     UINT16 init_upper;
     UINT16 acc_lower;
     UINT16 acc_upper;
+    BOOLEAN requires_session;
 } xbl_manifest_tmpl;
 
 static xbl_manifest_tmpl g_xbl_manifest_tmpls[32];
@@ -9420,6 +9421,9 @@ static void xbl_load_network_manifest_once(void)
                         UINT32 di;
                         memset(mt, 0, sizeof(*mt));
                         MultiByteToWideChar(CP_UTF8, 0, tname, -1, mt->name, 127);
+                        char policy[32];
+                        mt->requires_session = xbl_xml_attr(tag, "MultiplayerSessionRequirement", policy, sizeof policy)
+                            && !_stricmp(policy, "Required");
                         xbl_xml_attr(tag, "InitiatorSocketDescription", init_n, sizeof init_n);
                         xbl_xml_attr(tag, "AcceptorSocketDescription", acc_n, sizeof acc_n);
                         for (di = 0; di < ndesc; di++) {
@@ -9475,6 +9479,7 @@ typedef struct {
     UINT16 init_upper;
     UINT16 acc_lower;
     UINT16 acc_upper;
+    BOOLEAN requires_session;
 } xbl_ept_object;
 
 typedef struct {
@@ -9858,6 +9863,16 @@ static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
     res->base.name = "Windows.Networking.XboxLive.XboxLiveEndpointPairCreationResult";
     res->device_addr = (xbl_devaddr_object *)dev_addr;
     if (res->device_addr) svc_AddRef(&res->device_addr->base);
+    if (self->requires_session) {
+        extern const char *uwp_session_peer(const unsigned char *, unsigned);
+        unsigned char encoded[1369];
+        unsigned len = 0;
+        if (res->device_addr && res->device_addr->snapshot_len <= 1024)
+            len = base64_encode(res->device_addr->snapshot, res->device_addr->snapshot_len, encoded);
+        svc_tracef("xbl_ept session required peer=%s provider=unavailable", uwp_session_peer(encoded, len));
+        res->status = 2;
+        return async_operation_iid(&svc_iid_async_op_xbl_ep_result, S_OK, res, out);
+    }
     /* The socket-only backend cannot establish a Teredo association.
      * Return the device and a failed result without exposing a bogus pair. */
     if (res->device_addr && xbl_ep_needs_tunnel(res->device_addr->snapshot,
@@ -10030,6 +10045,7 @@ static xbl_ept_object *xbl_ept_from_manifest(const WCHAR *name)
                 obj->init_upper = g_xbl_manifest_tmpls[i].init_upper;
                 obj->acc_lower = g_xbl_manifest_tmpls[i].acc_lower;
                 obj->acc_upper = g_xbl_manifest_tmpls[i].acc_upper;
+                obj->requires_session = g_xbl_manifest_tmpls[i].requires_session;
                 break;
             }
         }

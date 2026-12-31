@@ -574,6 +574,10 @@ static DWORD WINAPI xhr2_worker(LPVOID param)
        any server came with a secure device address to measure. The summary written
        below is counted over this full copy; the printed excerpt stays short. */
     char resp_dump[8193];
+    enum { session_limit = 262144 };
+    int session_request = 0;
+    char *session_body = NULL;
+    DWORD session_size = 0;
     char resp_hdr_dump[601];
     size_t resp_dump_len = 0;
     HANDLE dump_h = INVALID_HANDLE_VALUE;
@@ -716,6 +720,9 @@ static DWORD WINAPI xhr2_worker(LPVOID param)
         goto fail;
     }
 
+    session_request = is_https && port == 443 && !_wcsicmp(host, L"sessiondirectory.xboxlive.com")
+        && !_wcsnicmp(path, L"/serviceconfigs/", 16) && wcsstr(path, L"/sessiontemplates/")
+        && wcsstr(path, L"/sessions/") && (!_wcsicmp(method, L"PUT") || !_wcsicmp(method, L"GET"));
     h_sess = g_in.open(L"XboxServicesAPI/2.0", 0 /* INTERNET_OPEN_TYPE_PRECONFIG */,
                        NULL, NULL, 0);
     if (!h_sess) {
@@ -830,7 +837,9 @@ static DWORD WINAPI xhr2_worker(LPVOID param)
 
     xhr2_tracef("%ls %ls -> HTTP %lu (req_body=%zu)", method, safe_url, (unsigned long)status_code, body_len);
 
-    if (body_len && (wcsstr(safe_url, L"o.xtsw") || wcsstr(safe_url, L"sessiondirectory") ||
+    if (session_request && (status_code == 200 || status_code == 201))
+        session_body = malloc(session_limit);
+    if (!session_request && body_len && (wcsstr(safe_url, L"o.xtsw") || wcsstr(safe_url, L"sessiondirectory") ||
                      wcsstr(safe_url, L"sessiontemplates"))) {
         char req_dump[901];
         size_t rn = body_len < sizeof req_dump - 1 ? body_len : sizeof req_dump - 1;
@@ -844,7 +853,7 @@ static DWORD WINAPI xhr2_worker(LPVOID param)
         xhr2_tracef("reqbody[%ls %ls] %s", method ? method : L"", safe_url, req_dump);
     }
 
-    if (wcsstr(safe_url, L"sessiondirectory") || wcsstr(safe_url, L"xboxlive.com")) {
+    if (!session_request && (wcsstr(safe_url, L"sessiondirectory") || wcsstr(safe_url, L"xboxlive.com"))) {
         char dump_setting[8];
         DWORD dump_len = GetEnvironmentVariableA("DROIDDECK_UWP_DUMP", dump_setting, sizeof dump_setting);
         dump_want = (dump_len > 0 && dump_len < sizeof dump_setting);
@@ -899,6 +908,16 @@ static DWORD WINAPI xhr2_worker(LPVOID param)
             goto fail;
         }
         if (got == 0) break;
+        if (session_body) {
+            if (got > session_limit - session_size) {
+                free(session_body);
+                session_body = NULL;
+                session_size = 0;
+            } else {
+                memcpy(session_body + session_size, chunk, got);
+                session_size += got;
+            }
+        }
         if (dump_h != INVALID_HANDLE_VALUE) {
             DWORD wrote = 0;
             WriteFile(dump_h, chunk, got, &wrote, NULL);
@@ -943,7 +962,7 @@ static DWORD WINAPI xhr2_worker(LPVOID param)
         goto fail;
     }
 
-    if (resp_dump_len && (wcsstr(safe_url, L"sessiondirectory") ||
+    if (!session_request && resp_dump_len && (wcsstr(safe_url, L"sessiondirectory") ||
                           wcsstr(safe_url, L"gameservices") ||
                           wcsstr(safe_url, L"xboxlive.com"))) {
         size_t k;
@@ -972,6 +991,11 @@ static DWORD WINAPI xhr2_worker(LPVOID param)
         xhr2_tracef("body[%ls %ls] %.1200s", method ? method : L"",
                     safe_url, resp_dump);    }
 
+    if (session_request && status_code != 304) {
+        extern int uwp_observe_session(const char *, int);
+        int count = uwp_observe_session(session_body, session_size);
+        xhr2_tracef("MPSD session status=%lu member_addresses=%d", (unsigned long)status_code, count);
+    }
     cb->lpVtbl->OnResponseReceived(cb, self, custom_stream ? (void *)custom_stream : (void *)mem_stream);
     xhr2_tracef("done %ls %ls -> %lu", method, safe_url, (unsigned long)status_code);
     goto cleanup;
@@ -981,6 +1005,7 @@ fail:
     if (cb) cb->lpVtbl->OnError(cb, self, err_hr);
 
 cleanup:
+    free(session_body);
     if (dump_h != INVALID_HANDLE_VALUE) CloseHandle(dump_h);
     if (h_req) g_in.close_handle(h_req);
     if (h_conn) g_in.close_handle(h_conn);
