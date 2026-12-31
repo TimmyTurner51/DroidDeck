@@ -9838,28 +9838,114 @@ static WORD xbl_ep_pick_local_port(WORD lower, WORD upper)
     }
     return (WORD)lower;
 }
-/* A factory lookup tests only activation, never title or peer authorization. */
-static HRESULT xbl_probe_pair_factory(void)
+/* WinRT owns the title identity, association, asynchronous result and lifetime.
+ * Only the public device snapshot crosses the provider boundary. */
+typedef struct {
+    void *inspectable[6];
+    void *from_base64, *from_buffer;
+    HRESULT (WINAPI *from_bytes)(void *, UINT32, const unsigned char *, void **);
+} xbl_platform_addresses;
+
+typedef struct {
+    void *inspectable[6];
+    HRESULT (WINAPI *by_name)(void *, hstring_t, void **);
+} xbl_platform_templates;
+
+typedef struct {
+    void *inspectable[6];
+    void *add_inbound, *remove_inbound;
+    HRESULT (WINAPI *create)(void *, void *, void **);
+    HRESULT (WINAPI *create_flags)(void *, void *, UINT32, void **);
+    HRESULT (WINAPI *ports)(void *, void *, hstring_t, hstring_t, void **);
+    HRESULT (WINAPI *ports_flags)(void *, void *, hstring_t, hstring_t, UINT32, void **);
+} xbl_platform_template;
+
+enum xbl_create_kind { XBL_DEFAULT, XBL_FLAGS, XBL_PORTS, XBL_PORTS_FLAGS };
+
+static HRESULT xbl_platform_factory(const WCHAR *name, const GUID *iid, void **out)
 {
-    static const GUID activation = {0x35,0,0,{0xc0,0,0,0,0,0,0,0x46}};
     typedef HRESULT (WINAPI *get_factory_fn)(hstring_t, const GUID *, void **);
     HMODULE combase = GetModuleHandleW(L"combase.dll");
     get_factory_fn get = combase ? (get_factory_fn)(void *)GetProcAddress(combase, "RoGetActivationFactory") : NULL;
     if (!get) return E_NOTIMPL;
-    hstring_t name = svc_string(L"Windows.Networking.XboxLive.XboxLiveEndpointPair");
-    if (!name) return E_OUTOFMEMORY;
-    IUnknown *factory = NULL;
-    HRESULT hr = get(name, &activation, (void **)&factory);
-    if (svc_delete_hstring) svc_delete_hstring(name);
-    if (SUCCEEDED(hr)) {
-        if (!factory) return E_UNEXPECTED;
-        factory->lpVtbl->Release(factory);
+    hstring_t id = svc_string(name);
+    if (!id) return E_OUTOFMEMORY;
+    HRESULT hr = get(id, iid, out);
+    if (svc_delete_hstring) svc_delete_hstring(id);
+    return SUCCEEDED(hr) && !*out ? E_UNEXPECTED : hr;
+}
+
+static void xbl_platform_release(void *obj)
+{
+    IUnknown *unk = obj;
+    if (unk) unk->lpVtbl->Release(unk);
+}
+
+static HRESULT xbl_platform_create(const WCHAR *name, const unsigned char *snapshot, UINT32 size,
+                                   enum xbl_create_kind kind, hstring_t local, hstring_t remote,
+                                   UINT32 flags, int *available, void **out)
+{
+    static const GUID pair_iid = {0x64316b30,0x217a,0x4243,{0x8e,0xe1,0x67,0x29,0x28,0x1d,0x27,0xdb}};
+    void *pairs = NULL, *templates = NULL, *addresses = NULL, *tmpl = NULL, *addr = NULL;
+    hstring_t key = NULL;
+    const char *stage = "pair-statics";
+    *available = 0;
+    *out = NULL;
+    HRESULT hr = xbl_platform_factory(L"Windows.Networking.XboxLive.XboxLiveEndpointPair", &pair_iid, &pairs);
+    if (FAILED(hr)) goto done;
+    stage = "template-statics";
+    hr = xbl_platform_factory(L"Windows.Networking.XboxLive.XboxLiveEndpointPairTemplate",
+                              &svc_iid_xbl_ept_statics, &templates);
+    if (FAILED(hr)) goto done;
+    stage = "address-statics";
+    hr = xbl_platform_factory(L"Windows.Networking.XboxLive.XboxLiveDeviceAddress",
+                              &svc_iid_xbl_devaddr_statics, &addresses);
+    if (FAILED(hr)) goto done;
+    if (templates == &xbl_ept_static || addresses == &xbl_devaddr_static) {
+        stage = "shim";
+        hr = REGDB_E_CLASSNOTREG;
+        goto done;
     }
+
+    *available = 1;
+    stage = "template";
+    key = svc_string(name);
+    if (!key) { hr = E_OUTOFMEMORY; goto done; }
+    hr = (*(xbl_platform_templates **)templates)->by_name(templates, key, &tmpl);
+    if (FAILED(hr)) goto done;
+    if (!tmpl) { hr = E_UNEXPECTED; goto done; }
+    stage = "snapshot";
+    hr = (*(xbl_platform_addresses **)addresses)->from_bytes(addresses, size, snapshot, &addr);
+    if (FAILED(hr)) goto done;
+    if (!addr) { hr = E_UNEXPECTED; goto done; }
+    stage = "create";
+    xbl_platform_template *v = *(xbl_platform_template **)tmpl;
+    switch (kind) {
+    case XBL_DEFAULT: hr = v->create(tmpl, addr, out); break;
+    case XBL_FLAGS: hr = v->create_flags(tmpl, addr, flags, out); break;
+    case XBL_PORTS: hr = v->ports(tmpl, addr, local, remote, out); break;
+    case XBL_PORTS_FLAGS: hr = v->ports_flags(tmpl, addr, local, remote, flags, out); break;
+    default: hr = E_INVALIDARG; break;
+    }
+    if (SUCCEEDED(hr) && !*out) hr = E_UNEXPECTED;
+done:
+    if (FAILED(hr)) {
+        xbl_platform_release(*out);
+        *out = NULL;
+    }
+    svc_tracef("xbl_ept platform stage=%s hr=0x%08lx", stage, (unsigned long)hr);
+    if (key && svc_delete_hstring) svc_delete_hstring(key);
+    xbl_platform_release(addr);
+    xbl_platform_release(tmpl);
+    xbl_platform_release(addresses);
+    xbl_platform_release(templates);
+    xbl_platform_release(pairs);
     return hr;
 }
 
 static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
-                                        hstring_t init_port, hstring_t acc_port, void **out)
+                                        hstring_t init_port, hstring_t acc_port,
+                                        enum xbl_create_kind kind, UINT32 flags, void **out)
 {
     xbl_ep_result_object *res;
     xbl_ep_object *pair;
@@ -9883,10 +9969,18 @@ static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
         unsigned len = 0;
         if (res->device_addr && res->device_addr->snapshot_len <= 1024)
             len = base64_encode(res->device_addr->snapshot, res->device_addr->snapshot_len, encoded);
-        svc_tracef("xbl_ept session required peer=%s provider=unavailable",
-                   uwp_session_peer(encoded, len, res->session_resource));
-        if (svc_trace_on > 0 && res->session_resource[0])
-            svc_tracef("xbl_ept platform pair factory hr=0x%08lx", (unsigned long)xbl_probe_pair_factory());
+        const char *role = uwp_session_peer(encoded, len, res->session_resource);
+        svc_tracef("xbl_ept session required peer=%s", role);
+        if (len && res->session_resource[0]) {
+            int available;
+            HRESULT hr = xbl_platform_create(self->name, res->device_addr->snapshot,
+                                             res->device_addr->snapshot_len, kind, init_port,
+                                             acc_port, flags, &available, out);
+            if (available || (hr != REGDB_E_CLASSNOTREG && hr != E_NOTIMPL && hr != E_NOINTERFACE)) {
+                xbl_ep_result_Release(res);
+                return hr;
+            }
+        }
         res->status = 2;
         return async_operation_iid(&svc_iid_async_op_xbl_ep_result, S_OK, res, out);
     }
@@ -9931,26 +10025,24 @@ static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
 }
 static HRESULT __stdcall xbl_ept_CreateEndpointPairAsync(xbl_ept_object *self, void *dev_addr, void **out)
 {
-    return xbl_ept_create_pair_impl(self, dev_addr, NULL, NULL, out);
+    return xbl_ept_create_pair_impl(self, dev_addr, NULL, NULL, XBL_DEFAULT, 0, out);
 }
 static HRESULT __stdcall xbl_ept_CreateEndpointPairWithBehaviorsAsync(xbl_ept_object *self, void *dev_addr,
                                                                       UINT32 behaviors, void **out)
 {
-    (void)behaviors;
-    return xbl_ept_create_pair_impl(self, dev_addr, NULL, NULL, out);
+    return xbl_ept_create_pair_impl(self, dev_addr, NULL, NULL, XBL_FLAGS, behaviors, out);
 }
 static HRESULT __stdcall xbl_ept_CreateEndpointPairForPortsAsync(xbl_ept_object *self, void *dev_addr,
                                                                  hstring_t init_port, hstring_t acc_port,
                                                                  void **out)
 {
-    return xbl_ept_create_pair_impl(self, dev_addr, init_port, acc_port, out);
+    return xbl_ept_create_pair_impl(self, dev_addr, init_port, acc_port, XBL_PORTS, 0, out);
 }
 static HRESULT __stdcall xbl_ept_CreateEndpointPairForPortsWithBehaviorsAsync(xbl_ept_object *self, void *dev_addr,
                                                                               hstring_t init_port, hstring_t acc_port,
                                                                               UINT32 behaviors, void **out)
 {
-    (void)behaviors;
-    return xbl_ept_create_pair_impl(self, dev_addr, init_port, acc_port, out);
+    return xbl_ept_create_pair_impl(self, dev_addr, init_port, acc_port, XBL_PORTS_FLAGS, behaviors, out);
 }
 static HRESULT __stdcall xbl_ept_get_Name(xbl_ept_object *self, hstring_t *out)
 {
