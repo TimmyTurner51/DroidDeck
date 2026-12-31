@@ -212,7 +212,7 @@ def bridge(upstream):
     return server.getsockname()[1], key.decode('ascii'), close
 
 
-def class_paths(registry):
+def class_paths(registry, xbox_servers=None):
     """Map each registered ActivatableClassId to the DllPath recorded for it."""
     paths = {}
     current = None
@@ -221,7 +221,11 @@ def class_paths(registry):
         # Wine writes a section as [key] followed by its modification time.
         if line.startswith('[') and ']' in line:
             body = line[1:line.rindex(']')]
-            current = body[len(prefix):] if body.startswith(prefix) else None
+            current = body[len(prefix):] if body.casefold().startswith(prefix.casefold()) else None
+        elif (xbox_servers is not None and current and current.casefold().startswith('windows.networking.xboxlive.')
+              and line.casefold().startswith('"server"=')):
+            # Leave out-of-process activation to WinRT, including provider failures.
+            xbox_servers.add(current.casefold())
         elif current is not None and line.startswith('"DllPath"='):
             paths[current.replace('\\\\', '\\')] = line[10:].strip('"').replace('\\\\', '\\')
     return paths
@@ -241,10 +245,12 @@ def register_classes(proton, prefix, env, extra=None):
     for dll, names in [*CLASSES.items(), *(extra or {}).items()]:
         for name in names:
             entries[name] = dll if '\\' in dll else 'C:\\windows\\system32\\' + dll
-    installed = class_paths(registry)
+    xbox_servers = set()
+    installed = class_paths(registry, xbox_servers)
     # Compare the DllPath, not just the section: a section left behind by an older build points at a DLL
     # that is no longer staged, and resolving that class would fail instead of falling back to the host.
-    missing = [(name, path) for name, path in entries.items() if installed.get(name, '').lower() != path.lower()]
+    missing = [(name, path) for name, path in entries.items()
+               if name.casefold() not in xbox_servers and installed.get(name, '').lower() != path.lower()]
     if not missing:
         return
     text = 'Windows Registry Editor Version 5.00\r\n\r\n' + ''.join(

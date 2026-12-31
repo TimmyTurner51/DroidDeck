@@ -13532,9 +13532,18 @@ void uwp_services_register_networking_classes(const WCHAR *dll_path)
         if (wcsncmp(name, L"Windows.Networking.", 19) != 0) continue;
         _snwprintf(sub, 511, L"Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\%s", name);
         sub[511] = 0;
-        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, sub, 0, NULL, 0, KEY_SET_VALUE, NULL,
+        const WCHAR xbox[] = L"Windows.Networking.XboxLive.";
+        int is_xbox = wcsncmp(name, xbox, ARRAYSIZE(xbox) - 1) == 0;
+        REGSAM access = KEY_SET_VALUE | (is_xbox ? KEY_QUERY_VALUE : 0);
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, sub, 0, NULL, 0, access, NULL,
                             &key, NULL) != ERROR_SUCCESS)
             continue;
+        /* Never shadow a service-backed class with the socket shim. An
+         * unreadable registration is not evidence that the service is absent. */
+        if (is_xbox && RegQueryValueExW(key, L"Server", NULL, NULL, NULL, NULL) != ERROR_FILE_NOT_FOUND) {
+            RegCloseKey(key);
+            continue;
+        }
         RegSetValueExW(key, L"DllPath", 0, REG_SZ, (const BYTE *)dll_path,
                        (DWORD)((wcslen(dll_path) + 1) * sizeof(WCHAR)));
         RegCloseKey(key);

@@ -416,6 +416,24 @@ class XboxLaunchTest(unittest.TestCase):
                 xbox['register_classes']('/selected/proton', prefix, {}, {'uwp-host.dll': (name,)})
             child.assert_not_called()
 
+    def test_xbox_service_registration_survives_host_staging(self):
+        classes = [name for name in xbox['UWP_CLASSES'] if name.startswith('Windows.Networking.XboxLive.')]
+        self.assertIn('Windows.Networking.XboxLive.XboxLiveEndpointPairTemplate', classes)
+        prefix = xbox['CLASS_KEY'].replace('\\', '\\\\')
+        registry = ''.join('[%s%s] 123\n"ActivationType"=dword:00000001\n'
+                           '"Server"="XboxNetApiComServer"\n' % (prefix, name) for name in classes)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch('subprocess.run') as run:
+                for data in (registry, registry.lower()):
+                    (root / 'system.reg').write_text(data)
+                    xbox['register_classes']('/proton', root, {}, {'uwp-host.dll': classes})
+                run.assert_not_called()
+            (root / 'system.reg').write_text(registry.replace('"Server"', '"Other"'))
+            with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run:
+                xbox['register_classes']('/proton', root, {}, {'uwp-host.dll': classes})
+                run.assert_called_once()
+
     def test_uwp_classes_override_windows_data_json_to_uwp_host(self):
         json_classes = (
             'Windows.Data.Json.JsonObject',
