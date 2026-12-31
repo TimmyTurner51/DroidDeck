@@ -87,4 +87,10 @@ The separate UWP host now reads MultiplayerSessionRequirement from the network m
 
 These observations are diagnostic hints. Even an exact match cannot verify current membership, permissions, the identity of a remote machine or the suitability of a security association. The host recognizes GET and PUT responses from the session directory and considers at most four resources, 256 KiB per response, 128 addresses per resource, and a two-minute observation window. Missing, stale, unmatched or ambiguous observations leave the reference empty. A session changed outside this process can invalidate an observation earlier.
 
-Until a platform provider can validate the session and negotiate the association, required templates return NoCompatibleNetworkPaths without constructing a socket pair. No lab key or DTLS result is accepted by the UWP host. The standalone lab and its test credentials remain separate.
+## Platform handoff
+
+A complete registered Xbox networking provider takes precedence at class activation. When a required-session request instead enters the compatibility host, a unique session match allows the host to request the platform's published WinRT interfaces in the calling process. The resource path is a local correlation hint. It is never passed as a credential. The [endpoint creation method](https://learn.microsoft.com/en-us/uwp/api/windows.networking.xboxlive.xboxliveendpointpairtemplate.createendpointpairasync) accepts a device address and optional behaviors. Other overloads accept ports.
+
+The host looks up the template by name, reconstructs the remote address using the provider's snapshot API, and forwards the title's original overload, ports and flags. The platform owns the asynchronous operation, including identity checks, authorization, negotiation and any resulting pair. A successful dispatch only means the platform returned an operation. The title must still inspect its outcome.
+
+The host rejects its own factories to avoid recursion. Without a matched resource or the required interfaces, the compatibility path returns NoCompatibleNetworkPaths. Platform access denials and errors from template lookup or association creation propagate to the caller. Trace output identifies the failing stage and HRESULT. No service is installed. The standalone lab, its keys and its network traffic are separate from this code.
