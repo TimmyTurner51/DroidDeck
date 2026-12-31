@@ -50,4 +50,3 @@ public final class PeerCheck {
         } finally { System.out.println(p.state()); }
     }
 }
-

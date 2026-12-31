@@ -31,3 +31,11 @@ The check runs two local peers. PeerCheck also supports separate machines when a
 ## Boundary
 
 The IPsec check provisions its lab associations out of band. It does not perform IKE, Teredo traversal, Xbox peer authorization or rekeying. The DTLS and IPsec tests are separate. The Xbox endpoint API must leave control with the authorized provider. Never infer a successful Xbox relationship from a passing test.
+
+## Observed hardware results
+
+A Windows PC and a RedMagic 10 Pro completed 16 protected IPv4 exchanges per run with Android's native IPsec transport. The test repeated successfully after packaging. Both Android loopback paths rejected an unprotected datagram after the sender removed its transforms. The PC used the reference implementation, not Windows Xbox services.
+
+The separate DTLS channel passed 40 round trips on Wi-Fi IPv4 and another 40 over interface-scoped IPv6 link-local. The mismatched key did not authenticate. The same LAN's IPv6 unique-local address timed out even with a stable source address. No Teredo test or Xbox peer authorization occurred.
+
+[Android IpSecManager](https://developer.android.com/reference/android/net/IpSecManager) provides socket transforms. [XboxLiveEndpointPair](https://learn.microsoft.com/en-us/uwp/api/windows.networking.xboxlive.xboxliveendpointpair) adds provider-managed path selection, peer security and lifetime. [Multiplayer Session Directory](https://learn.microsoft.com/en-us/gaming/gdk/docs/services/multiplayer/mpsd/live-mpsd-overview) supplies session and address information. The lab does not turn session data into peer credentials.
