@@ -1186,7 +1186,8 @@ static int wjo_skip_json_value(const WCHAR *s, UINT32 len, UINT32 *pos) {
 /* Correlation only. An MPSD observation cannot authorize a socket. */
 typedef struct {
     WCHAR resource[2048];
-    WCHAR addresses[64][1369];
+    WCHAR addresses[128][1369];
+    const char *roles[128];
     UINT32 count;
     ULONGLONG received;
 } session_observation;
@@ -1194,44 +1195,62 @@ typedef struct {
 static SRWLOCK observation_lock = SRWLOCK_INIT;
 static session_observation observations[4];
 
-static int session_fields(const WCHAR *s, UINT32 len, unsigned depth, session_observation *result)
+static int session_key(const WCHAR *s, UINT32 n, const WCHAR *key)
 {
-    static const WCHAR *keys[] = {L"members", NULL, L"properties", L"system", L"secureDeviceAddress"};
+    return n == wcslen(key) && !_wcsnicmp(s, key, n);
+}
+
+static int session_fields(const WCHAR *s, UINT32 len, unsigned depth, const char *role,
+                          session_observation *result)
+{
     UINT32 pos = 0;
     wjo_skip_ws(s, len, &pos);
-    if (pos >= len || s[pos++] != L'{') return 0;
+    if (depth > 24 || pos >= len || (s[pos] != L'{' && s[pos] != L'[')) return 0;
+    int object = s[pos++] == L'{';
+    if (!depth && !object) return 0;
+    WCHAR close = object ? L'}' : L']';
     wjo_skip_ws(s, len, &pos);
-    while (pos < len && s[pos] != L'}') {
-        UINT32 start = pos, end, value;
-        if (s[pos] != L'"' || !wjo_skip_json_value(s, len, &pos)) return 0;
-        end = pos - 1;
-        wjo_skip_ws(s, len, &pos);
-        if (pos >= len || s[pos++] != L':') return 0;
-        wjo_skip_ws(s, len, &pos);
-        value = pos;
-        if (!wjo_skip_json_value(s, len, &pos) || pos == value) return 0;
-        if (!keys[depth] || (end-start-1 == wcslen(keys[depth]) &&
-            !wcsncmp(s+start+1, keys[depth], end-start-1))) {
-            if (depth < 4) {
-                if (!session_fields(s+value, pos-value, depth+1, result)) return 0;
-            } else if (s[value] == L'"' && pos-value > 2 && pos-value <= 1370) {
-                WCHAR *out;
-                if (result->count >= 64) return 0;
-                out = result->addresses[result->count++];
-                for (UINT32 i=value+1; i<pos-1; i++) {
-                    if (s[i] == L'\\' && s[i+1] == L'/') i++;
-                    *out++ = s[i];
-                }
-                *out = 0;
+    while (pos < len && s[pos] != close) {
+        const char *scope = role;
+        int address = 0;
+        if (object) {
+            UINT32 key = pos + 1;
+            if (s[pos] != L'"' || !wjo_skip_json_value(s, len, &pos)) return 0;
+            UINT32 n = pos-key-1;
+            if (!depth) {
+                if (session_key(s+key,n,L"members")) scope = "member";
+                if (session_key(s+key,n,L"servers")) scope = "server";
+                if (session_key(s+key,n,L"properties")) scope = "properties";
+                if (session_key(s+key,n,L"constants")) scope = "constants";
             }
+            if (session_key(s+key,n,L"measurementServerAddresses")) scope = "measurement";
+            if (session_key(s+key,n,L"custom") && scope && !strcmp(scope,"member")) scope = NULL;
+            address = session_key(s+key,n,L"secureDeviceAddress");
+            wjo_skip_ws(s, len, &pos);
+            if (pos >= len || s[pos++] != L':') return 0;
         }
         wjo_skip_ws(s, len, &pos);
-        if (pos < len && s[pos] == L'}') break;
+        UINT32 value = pos;
+        if (!wjo_skip_json_value(s, len, &pos) || pos == value) return 0;
+        if (scope && (s[value] == L'{' || s[value] == L'[')) {
+            if (!session_fields(s+value, pos-value, depth+1, scope, result)) return 0;
+        } else if (scope && address && s[value] == L'"' && pos-value > 2 && pos-value <= 1370) {
+            if (result->count >= 128) return 0;
+            result->roles[result->count] = scope;
+            WCHAR *out = result->addresses[result->count++];
+            for (UINT32 i=value+1; i<pos-1; i++) {
+                if (s[i] == L'\\' && s[i+1] == L'/') i++;
+                *out++ = s[i];
+            }
+            *out = 0;
+        }
+        wjo_skip_ws(s, len, &pos);
+        if (pos < len && s[pos] == close) break;
         if (pos >= len || s[pos++] != L',') return 0;
         wjo_skip_ws(s, len, &pos);
-        if (pos >= len || s[pos] == L'}') return 0;
+        if (pos >= len || s[pos] == close) return 0;
     }
-    if (pos >= len || s[pos++] != L'}') return 0;
+    if (pos >= len || s[pos++] != close) return 0;
     wjo_skip_ws(s, len, &pos);
     return pos == len;
 }
@@ -1245,7 +1264,7 @@ int uwp_observe_session(const WCHAR *path, const char *body, int size)
     WCHAR *text = size > 0 ? malloc(sizeof(WCHAR) * size) : NULL;
     if (next && text && body) {
         int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, body, size, text, size);
-        if (len && session_fields(text, len, 0, next)) {
+        if (len && session_fields(text, len, 0, NULL, next)) {
             count = next->count;
             next->received = GetTickCount64();
         }
@@ -1277,16 +1296,20 @@ const char *uwp_session_peer(const unsigned char *encoded, unsigned len, WCHAR *
     for (unsigned k=0; k<4; k++) {
         const session_observation *o = &observations[k];
         if (!o->received || GetTickCount64()-o->received > 120000) continue;
-        if (!matches) state = "unmatched";
+        if (!strcmp(state, "missing")) state = "unmatched";
         for (UINT32 i=0; len && i<o->count; i++) {
             const WCHAR *address = o->addresses[i];
             if (wcslen(address) != len) continue;
             unsigned j = 0;
             while (j<len && address[j] == encoded[j]) j++;
             if (j != len) continue;
+            if (!strcmp(o->roles[i], "measurement")) {
+                if (!matches) state = "measurement";
+                continue;
+            }
             if (++matches == 1) {
                 memcpy(resource, o->resource, sizeof(o->resource));
-                state = "member";
+                state = o->roles[i];
             } else {
                 memset(resource, 0, sizeof(o->resource));
                 state = "ambiguous";

@@ -72,6 +72,14 @@ int main(void) {
     assert(uwp_observe_session(L"/one?query", "{}",2)==0);
     assert(!strcmp(uwp_session_peer(peer,4,resource),"unmatched"));
     assert(uwp_observe_session(L"/one?query", NULL,0)==-1);
+    const char server[] = "{\"servers\":{\"game\":{\"properties\":{\"system\":{"
+        "\"secureDeviceAddress\":\"AQI=\"}}}},\"constants\":{\"system\":{"
+        "\"measurementServerAddresses\":[{\"secureDeviceAddress\":\"AAAA\"}]}}}";
+    assert(uwp_observe_session(L"/server",server,sizeof(server)-1)==2);
+    assert(!strcmp(uwp_session_peer(peer,4,resource),"server"));
+    assert(!wcscmp(resource,L"/server"));
+    assert(!strcmp(uwp_session_peer((const unsigned char *)"AAAA",4,resource),"measurement"));
+    assert(!resource[0]);
     return 0;
 }
 """

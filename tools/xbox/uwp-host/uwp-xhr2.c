@@ -1012,7 +1012,7 @@ static DWORD WINAPI xhr2_worker(LPVOID param)
     if (session_request && status_code != 304) {
         extern int uwp_observe_session(const WCHAR *, const char *, int);
         int count = uwp_observe_session(path, session_body, session_size);
-        xhr2_tracef("MPSD session status=%lu member_addresses=%d", (unsigned long)status_code, count);
+        xhr2_tracef("MPSD session status=%lu device_addresses=%d", (unsigned long)status_code, count);
     }
     cb->lpVtbl->OnResponseReceived(cb, self, custom_stream ? (void *)custom_stream : (void *)mem_stream);
     xhr2_tracef("done %ls %ls -> %lu", method, safe_url, (unsigned long)status_code);
