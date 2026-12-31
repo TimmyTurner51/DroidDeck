@@ -25,7 +25,7 @@ public final class PeerCheck {
             for (int j=0; j<key.length; j++)
                 key[j] = (byte)Integer.parseInt(encoded.substring(j*2,j*2+2), 16);
             try {
-                p.establish(new InetSocketAddress(remote, port), server || reject, key);
+                p.establish(new InetSocketAddress(remote, port), server || reject, key, args.length==4 && args[3].equals("direct"));
             } catch (IOException e) {
                 if (!reject || p.state() != PeerChannel.State.CLOSED) throw e;
                 System.out.println("REJECTED " + e.getClass().getSimpleName());

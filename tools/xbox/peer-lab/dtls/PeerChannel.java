@@ -34,6 +34,10 @@ public final class PeerChannel implements Closeable {
     /** The caller provisions the same random, single-use 256-bit secret at both peers. */
     public synchronized void establish(InetSocketAddress peer, boolean accept, byte[] secret)
             throws IOException {
+        establish(peer, accept, secret, false);
+    }
+    synchronized void establish(InetSocketAddress peer, boolean accept, byte[] secret, boolean directLab)
+            throws IOException {
         if (state != State.BOUND) throw new IllegalStateException();
         if (secret.length != 32 || peer.isUnresolved() || peer.getPort() == 0 ||
                 peer.getAddress().isAnyLocalAddress() || peer.getAddress().isMulticastAddress())
@@ -42,7 +46,7 @@ public final class PeerChannel implements Closeable {
         byte[] key = secret.clone();
         try {
             udp.connect(peer);
-            UDPTransport raw = new UDPTransport(udp, 1280);
+            DatagramTransport raw = directLab ? new TeredoLabTransport(udp, accept) : new UDPTransport(udp, 1280);
             BcTlsCrypto crypto = new BcTlsCrypto(new SecureRandom());
             if (accept) {
                 TlsPSKIdentityManager ids = new TlsPSKIdentityManager() {
