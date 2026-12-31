@@ -27,7 +27,7 @@ public final class IpsecCheck extends Instrumentation {
         if (new File(getTargetContext().getFilesDir(),"once").exists()) {
             try {
                 lan(getTargetContext());
-                result.putString("lan","32 protected exchanges, idle expiry, fresh association, close verified");
+                result.putString("lan","32 protected exchanges, idle expiry, fresh association, close and hard expiry verified");
             } catch(Exception e) {
                 result.putString("lan",e.getClass().getSimpleName()+": "+e.getMessage());
                 passed=0;
@@ -88,15 +88,23 @@ public final class IpsecCheck extends Instrumentation {
             InetAddress here=InetAddress.getByName(in.readLine()), there=InetAddress.getByName(in.readLine());
             int a=Integer.parseInt(in.readLine()), b=Integer.parseInt(in.readLine());
             int c=Integer.parseInt(in.readLine()), d=Integer.parseInt(in.readLine());
-            for (int generation = 0; generation < 2; generation++) {
+            for (int generation = 0; generation < 3; generation++) {
                 int s1=Integer.parseInt(in.readLine()), s2=Integer.parseInt(in.readLine());
                 byte[] rx=android.util.Base64.decode(in.readLine(),0);
                 byte[] tx=android.util.Base64.decode(in.readLine(),0);
                 try (AndroidEspChannel peer=new AndroidEspChannel(ctx,new InetSocketAddress(here,a),
-                             new InetSocketAddress(there,b),c,d,s1,s2,rx,tx)) {
+                             new InetSocketAddress(there,b),c,d,s1,s2,rx,tx,generation==2 ? 450 : 30000)) {
                     if (peer.state()!=AndroidEspChannel.State.WAITING_FOR_PEER) throw new IOException("early active");
                     try { peer.send(new byte[1]); throw new IOException("early send"); }
                     catch (IllegalStateException expected) { }
+                    if (generation==2) {
+                        // No receive or send should be necessary to release an abandoned pair.
+                        long end = android.os.SystemClock.elapsedRealtime()+2500;
+                        while (peer.state()!=AndroidEspChannel.State.EXPIRED &&
+                               android.os.SystemClock.elapsedRealtime()<end) Thread.sleep(25);
+                        if (peer.state()!=AndroidEspChannel.State.EXPIRED) throw new IOException("hard expiry");
+                        continue;
+                    }
                     for(int i=0;i<16;i++) {
                         byte[] data=peer.receive(i==0 ? 12000 : 3500);
                         if (peer.state()!=AndroidEspChannel.State.ACTIVE || data.length!=100 ||

@@ -13,6 +13,7 @@ final class TeredoLabTransport implements DatagramTransport {
     private final DatagramSocket udp;
     private final byte[] here, there;
     private final int src, dst;
+    private final boolean responder;
     private boolean confirmed;
     private int replies;
 
@@ -24,6 +25,7 @@ final class TeredoLabTransport implements DatagramTransport {
 
     TeredoLabTransport(DatagramSocket socket, boolean accept) throws IOException {
         udp = socket;
+        responder = accept;
         if (!udp.isConnected() || !local(udp.getLocalAddress()) || !local(udp.getInetAddress()))
             throw new IOException("Requires a connected, private IPv4 pair");
         // Model two unique external ports, even if the hosts chose identical LAN ports.
@@ -98,7 +100,7 @@ final class TeredoLabTransport implements DatagramTransport {
                     !Arrays.equals(there,Arrays.copyOfRange(raw,8,24)) ||
                     !Arrays.equals(here,Arrays.copyOfRange(raw,24,40))) continue;
             if (n==40 && raw[6]==59) {
-                if (src==52001 && replies<3) { bubble(); replies++; }
+                if (responder && replies<3) { bubble(); replies++; }
                 confirmed=true;
                 if (buf==null) return 0;
                 continue;

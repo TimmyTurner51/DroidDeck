@@ -28,6 +28,13 @@ public final class AndroidEspChannel implements AutoCloseable {
     public AndroidEspChannel(Context ctx, InetSocketAddress local, InetSocketAddress remote,
                              int encapPort, int peerEncapPort, int localSpi, int peerSpi,
                              byte[] rxKey, byte[] txKey) throws Exception {
+        this(ctx,local,remote,encapPort,peerEncapPort,localSpi,peerSpi,rxKey,txKey,30000);
+    }
+
+    AndroidEspChannel(Context ctx, InetSocketAddress local, InetSocketAddress remote,
+                             int encapPort, int peerEncapPort, int localSpi, int peerSpi,
+                             byte[] rxKey, byte[] txKey, int lifetimeMs) throws Exception {
+        if (lifetimeMs < 100 || lifetimeMs > 30000) throw new IllegalArgumentException("lifetime");
         InetAddress here = local.getAddress(), there = remote.getAddress();
         if (!(here instanceof Inet4Address) || !(there instanceof Inet4Address) ||
                 !here.isSiteLocalAddress() || !there.isSiteLocalAddress() ||
@@ -50,7 +57,7 @@ public final class AndroidEspChannel implements AutoCloseable {
             mgr.applyTransportModeTransform(socket,IpSecManager.DIRECTION_OUT,tx);
             synchronized (this) {
                 state = State.WAITING_FOR_PEER;
-                deadline = SystemClock.elapsedRealtime() + 30000;
+                deadline = SystemClock.elapsedRealtime() + lifetimeMs;
                 timer = new Timer("peer-lab-expiry", true);
                 timer.schedule(new TimerTask() {
                     @Override public void run() {
@@ -60,7 +67,7 @@ public final class AndroidEspChannel implements AutoCloseable {
                             catch (IOException ignored) { /* Already unavailable. */ }
                         }
                     }
-                }, 30000);
+                }, lifetimeMs);
             }
             ok = true;
         } finally { if (!ok) close(); }

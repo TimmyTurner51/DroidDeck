@@ -32,10 +32,10 @@ def exchange(ctl, address):
         pc, pcport = sock.getsockname()
         require(ipaddress.ip_address(pc) in ipaddress.ip_network(address + "/24", strict=False),
                 "Use devices on the same private IPv4 /24")
-        spis = secrets.SystemRandom().sample(range(1000000, 2000000000), 4)
+        spis = secrets.SystemRandom().sample(range(1000000, 2000000000), 6)
         fields = [address, pc, app, local, outer, pcport]
         generations = []
-        for pair in (spis[:2], spis[2:]):
+        for pair in (spis[:2], spis[2:4], spis[4:]):
             keys = [secrets.token_bytes(20) for _ in pair]
             generations.append([SecurityAssociation(ESP, spi=spi, crypt_algo="AES-GCM", crypt_key=key)
                                 for spi, key in zip(pair, keys)])
@@ -57,7 +57,7 @@ def exchange(ctl, address):
             try:
                 time.sleep(4)
                 sock.settimeout(3)
-                for generation, (tx, rx) in enumerate(generations):
+                for generation, (tx, rx) in enumerate(generations[:2]):
                     if generation:
                         time.sleep(2)  # first association expires after 700 ms of silence
                     last = 0
