@@ -68,7 +68,7 @@ def uwp_host_package_copy(env):
 # cryptography, display, media and input. They all resolve to this one DLL.
 UWP_CLASSES = ('Windows.ApplicationModel.Core.CoreApplication', 'Windows.UI.Core.CoreWindow',
                'Windows.Storage.ApplicationData', 'Windows.ApplicationModel.Package',
-               'Windows.ApplicationModel.PackageCatalog',
+               'Windows.ApplicationModel.AppInfo', 'Windows.ApplicationModel.PackageCatalog',
                'Windows.Security.Cryptography.Core.HashAlgorithmProvider',
                'Windows.Security.Cryptography.Core.HashAlgorithmNames',
                'Windows.Security.Cryptography.CryptographicBuffer',

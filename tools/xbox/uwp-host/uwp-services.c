@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "uwp-application.h"
 
 BOOLEAN WINAPI SystemFunction036(void *buffer, ULONG length);
 
@@ -2523,6 +2524,8 @@ typedef struct {
 } package_identity;
 
 static package_identity identity;
+static dd_application current_app;
+static HRESULT current_app_hr = HRESULT_FROM_WIN32(APPMODEL_ERROR_NO_APPLICATION);
 
 static void identity_hash(const WCHAR *publisher, WCHAR *out)
 {
@@ -2749,6 +2752,7 @@ static BOOL CALLBACK package_load_once_fn(PINIT_ONCE once, PVOID param, PVOID *c
         manifest_element(manifest, "PublisherDisplayName", identity.publisher_display_name, 128);
         manifest_element(manifest, "Description", identity.description, 256);
     }
+    int declared = manifest && read == size && identity.name[0] && identity.publisher[0] && identity.version[0];
     if (!identity.name[0]) wcscpy(identity.name, L"Unknown.Package");
     if (!identity.version[0]) wcscpy(identity.version, L"1.0.0.0");
     identity_hash(identity.publisher, identity.hash);
@@ -2758,6 +2762,13 @@ static BOOL CALLBACK package_load_once_fn(PINIT_ONCE once, PVOID param, PVOID *c
        empty resource id, as PackageId.FullName reports it. */
     _snwprintf(identity.full, 384, L"%s_%s_x64__%s", identity.name, identity.version, identity.hash);
     identity.full[383] = 0;
+    if (declared) {
+        WCHAR image[MAX_PATH];
+        DWORD n = GetModuleFileNameW(NULL, image, ARRAYSIZE(image));
+        dd_app_package pkg = {identity.name, identity.publisher, identity.version, identity.family};
+        if (n && n < ARRAYSIZE(image))
+            current_app_hr = dd_resolve_application(manifest, read, identity.root, image, &pkg, &current_app);
+    }
     if (manifest) free(manifest);
     identity.loaded = 1;
     svc_trace_w("package family", identity.family);
@@ -3531,6 +3542,104 @@ static HRESULT pkg_static_Current(svc_object *self, void **out)
 
 static const void *package_static_vtable[] = {
     (const void *)pkg_static_QI, (const void *)svc_AddRef, (const void *)svc_Release,
+    (const void *)svc_get_iids, (const void *)svc_get_class_name, (const void *)svc_get_trust,
+    (const void *)pkg_static_Current,
+};
+
+/* AppInfo describes the launched app only. OS registration and network authorization
+   remain the responsibility of the platform. */
+static const GUID svc_iid_appinfo = {0xcf7f59b3, 0x6a09, 0x4de8,
+    {0xa6, 0xc0, 0x57, 0x92, 0xd5, 0x68, 0x80, 0xd1}};
+static const GUID svc_iid_appinfo2 = {0xbe4b1f5a, 0x2098, 0x431b,
+    {0xbd, 0x25, 0xb3, 0x08, 0x78, 0x74, 0x8d, 0x47}};
+static const GUID svc_iid_appinfo_statics = {0xcf1f782a, 0xe48b, 0x4f0c,
+    {0x9b, 0x0b, 0x79, 0xc3, 0xf8, 0x95, 0x7d, 0xd7}};
+static svc_object appinfo_static, appinfo_object, appinfo2_face;
+
+static HRESULT appinfo_static_QI(void *self, const GUID *id, void **out)
+{
+    return simple_QI(self, id, &svc_iid_appinfo_statics, out);
+}
+
+static HRESULT appinfo_QI(void *self, const GUID *id, void **out)
+{
+    (void)self;
+    if (IsEqualIID(id, &svc_iid_appinfo2))
+        return simple_QI(&appinfo2_face, id, &svc_iid_appinfo2, out);
+    return simple_QI(&appinfo_object, id, &svc_iid_appinfo, out);
+}
+
+static HRESULT appinfo_Current(svc_object *self, void **out)
+{
+    (void)self;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    package_load();
+    if (FAILED(current_app_hr)) return current_app_hr;
+    *out = &appinfo_object;
+    svc_AddRef(&appinfo_object);
+    return S_OK;
+}
+
+static HRESULT appinfo_FromId(svc_object *self, hstring_t value, void **out)
+{
+    UINT32 n;
+    const WCHAR *id;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    id = svc_string_raw(value, &n);
+    if (!id || !n) return E_INVALIDARG;
+    package_load();
+    if (FAILED(current_app_hr) || n != wcslen(current_app.aumid) || wmemcmp(id, current_app.aumid, n))
+        return S_OK;
+    return appinfo_Current(self, out);
+}
+
+static HRESULT appinfo_ForUser(svc_object *self, void *user, hstring_t id, void **out)
+{
+    (void)self; (void)user; (void)id;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    return E_NOTIMPL;
+}
+
+static HRESULT appinfo_Id(svc_object *self, hstring_t *out)
+{
+    (void)self;
+    if (!out) return E_POINTER;
+    *out = svc_string(current_app.app_id);
+    return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT appinfo_Aumid(svc_object *self, hstring_t *out)
+{
+    (void)self;
+    if (!out) return E_POINTER;
+    *out = svc_string(current_app.aumid);
+    return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT appinfo_DisplayInfo(svc_object *self, void **out)
+{
+    (void)self;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    return E_NOTIMPL;
+}
+
+static const void *appinfo_static_vtable[] = {
+    (const void *)appinfo_static_QI, (const void *)svc_AddRef, (const void *)svc_Release,
+    (const void *)svc_get_iids, (const void *)svc_get_class_name, (const void *)svc_get_trust,
+    (const void *)appinfo_Current, (const void *)appinfo_FromId, (const void *)appinfo_ForUser,
+};
+static const void *appinfo_vtable[] = {
+    (const void *)appinfo_QI, (const void *)svc_AddRef, (const void *)svc_Release,
+    (const void *)svc_get_iids, (const void *)svc_get_class_name, (const void *)svc_get_trust,
+    (const void *)appinfo_Id, (const void *)appinfo_Aumid,
+    (const void *)appinfo_DisplayInfo, (const void *)pid_FamilyName,
+};
+static const void *appinfo2_vtable[] = {
+    (const void *)appinfo_QI, (const void *)svc_AddRef, (const void *)svc_Release,
     (const void *)svc_get_iids, (const void *)svc_get_class_name, (const void *)svc_get_trust,
     (const void *)pkg_static_Current,
 };
@@ -13399,6 +13508,7 @@ typedef struct {
 static svc_class service_classes[] = {
     {L"Windows.Storage.ApplicationData", &appdata_static, NULL, 0, {0}},
     {L"Windows.ApplicationModel.Package", &package_static, NULL, 0, {0}},
+    {L"Windows.ApplicationModel.AppInfo", &appinfo_static, NULL, 0, {0}},
     {L"Windows.ApplicationModel.PackageCatalog", &package_catalog_static, NULL, 0, {0}},
     {L"Windows.Security.Cryptography.Core.HashAlgorithmProvider", &hash_provider_static, NULL, 0, {0}},
     {L"Windows.Security.Cryptography.Core.HashAlgorithmNames", &hash_names_static, NULL, 0, {0}},
@@ -13518,6 +13628,9 @@ void uwp_services_install(void)
     INSTALL(appdata_static, appdata_statics_vtable, "Windows.Storage.ApplicationData");
     INSTALL(appdata_object, appdata_vtable, "Windows.Storage.ApplicationData");
     INSTALL(package_static, package_static_vtable, "Windows.ApplicationModel.Package");
+    INSTALL(appinfo_static, appinfo_static_vtable, "Windows.ApplicationModel.AppInfo");
+    INSTALL(appinfo_object, appinfo_vtable, "Windows.ApplicationModel.AppInfo");
+    INSTALL(appinfo2_face, appinfo2_vtable, "Windows.ApplicationModel.AppInfo");
     INSTALL(package_object, package_vtable, "Windows.ApplicationModel.Package");
     INSTALL(package2_face, package2_vtable, "Windows.ApplicationModel.Package");
     INSTALL(package3_face, package3_vtable, "Windows.ApplicationModel.Package");
