@@ -416,6 +416,28 @@ class XboxLaunchTest(unittest.TestCase):
                 xbox['register_classes']('/selected/proton', prefix, {}, {'uwp-host.dll': (name,)})
             child.assert_not_called()
 
+    def test_wine_xbox_provider_requires_one_complete_external_family(self):
+        names = [name for name in xbox['UWP_CLASSES'] if name.startswith('Windows.Networking.XboxLive.')]
+        names.append('Windows.Networking.XboxLive.XboxLiveEndpointPair')
+        select = xbox['xbox_provider_classes']
+        family = {name: r'C:\windows\system32\provider.dll' for name in names}
+        self.assertEqual(select(family, set()), {name.casefold() for name in names})
+        prefix = xbox['CLASS_KEY'].replace('\\', '\\\\')
+        registry = ''.join('[%s%s] 123\n"DllPath"="%s"\n' %
+                           (prefix, name, path.replace('\\', '\\\\')) for name, path in family.items())
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'system.reg').write_text(registry)
+            with patch.dict(xbox['CLASSES'], {}, clear=True), patch('subprocess.run') as run:
+                xbox['register_classes']('/proton', root, {}, {'uwp-host.dll': names[:-1]})
+                run.assert_not_called()
+        self.assertFalse(select(family, {names[0].casefold()}))
+        self.assertFalse(select(dict.fromkeys(names, r'C:\windows\system32\UWP-HOST.DLL'), set()))
+        family[names[-1]] = 'other.dll'
+        self.assertFalse(select(family, set()))
+        del family[names[-1]]
+        self.assertFalse(select(family, set()))
+
     def test_xbox_service_registration_survives_host_staging(self):
         classes = [name for name in xbox['UWP_CLASSES'] if name.startswith('Windows.Networking.XboxLive.')]
         self.assertIn('Windows.Networking.XboxLive.XboxLiveEndpointPairTemplate', classes)

@@ -226,9 +226,23 @@ def class_paths(registry, xbox_servers=None):
               and line.casefold().startswith('"server"=')):
             # Leave out-of-process activation to WinRT, including provider failures.
             xbox_servers.add(current.casefold())
-        elif current is not None and line.startswith('"DllPath"='):
+        elif current is not None and line.casefold().startswith('"dllpath"='):
             paths[current.replace('\\\\', '\\')] = line[10:].strip('"').replace('\\\\', '\\')
     return paths
+
+
+def xbox_provider_classes(installed, servers):
+    """Keep an existing WinRT DLL family together. Registration does not prove authorization."""
+    classes = {'windows.networking.xboxlive.xboxlive' + suffix for suffix in
+               ('deviceaddress', 'endpointpair', 'endpointpairtemplate', 'qualityofservicemeasurement')}
+    if classes & servers:
+        return set()
+    paths = {key.casefold(): value.casefold() for key, value in installed.items()}
+    dlls = {paths.get(key, '') for key in classes}
+    if len(dlls) != 1:
+        return set()
+    dll = dlls.pop()
+    return classes if dll and dll.rsplit('\\', 1)[-1] != 'uwp-host.dll' else set()
 
 
 def register_classes(proton, prefix, env, extra=None):
@@ -247,6 +261,7 @@ def register_classes(proton, prefix, env, extra=None):
             entries[name] = dll if '\\' in dll else 'C:\\windows\\system32\\' + dll
     xbox_servers = set()
     installed = class_paths(registry, xbox_servers)
+    xbox_servers.update(xbox_provider_classes(installed, xbox_servers))
     # Compare the DllPath, not just the section: a section left behind by an older build points at a DLL
     # that is no longer staged, and resolving that class would fail instead of falling back to the host.
     missing = [(name, path) for name, path in entries.items()

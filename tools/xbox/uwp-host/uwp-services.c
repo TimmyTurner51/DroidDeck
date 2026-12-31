@@ -9847,6 +9847,9 @@ static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
     const WCHAR *ip = svc_string_text(init_port);
     const WCHAR *ap = svc_string_text(acc_port);
     if (!out) return E_POINTER;
+    *out = NULL;
+    if (dev_addr && ((svc_object *)dev_addr)->vtbl != xbl_devaddr_vtable)
+        return E_INVALIDARG;
     svc_trace("xbl_ept CreateEndpointPairAsync");
     res = (xbl_ep_result_object *)calloc(1, sizeof(*res));
     if (!res) return E_OUTOFMEMORY;
@@ -13509,6 +13512,36 @@ int uwp_services_lookup(const WCHAR *class_name, void **factory)
     return 0;
 }
 
+/* Wine's in-process activation path reads DllPath. Leave a complete external
+ * family registered so WinRT, not this shim, performs activation and access
+ * checks. Never load a DLL here or exchange private objects across providers. */
+static int xbl_has_registered_family(void)
+{
+    static const WCHAR *const names[] = {
+        L"XboxLiveDeviceAddress", L"XboxLiveEndpointPair",
+        L"XboxLiveEndpointPairTemplate", L"XboxLiveQualityOfServiceMeasurement"
+    };
+    WCHAR first[MAX_PATH] = {0};
+    for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
+        WCHAR sub[256], path[MAX_PATH] = {0};
+        DWORD size = sizeof(path), type = 0;
+        HKEY key;
+        _snwprintf(sub, ARRAYSIZE(sub), L"Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.Networking.XboxLive.%ls", names[i]);
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
+            return 0;
+        LONG server = RegQueryValueExW(key, L"Server", NULL, NULL, NULL, NULL);
+        LONG rc = RegQueryValueExW(key, L"DllPath", NULL, &type, (BYTE *)path, &size);
+        RegCloseKey(key);
+        if (server != ERROR_FILE_NOT_FOUND || rc != ERROR_SUCCESS || type != REG_SZ ||
+            !path[0] || path[ARRAYSIZE(path)-1]) return 0;
+        const WCHAR *base = wcsrchr(path, L'\\');
+        if (!_wcsicmp(base ? base + 1 : path, L"uwp-host.dll")) return 0;
+        if (i && _wcsicmp(first, path)) return 0;
+        if (!i) wcscpy(first, path);
+    }
+    return 1;
+}
+
 /* Records this host as the DLL for the networking classes it answers.
  *
  * The launcher writes an ActivatableClassId entry for each class it knows about,
@@ -13525,6 +13558,7 @@ void uwp_services_register_networking_classes(const WCHAR *dll_path)
     size_t i;
     if (!dll_path || !dll_path[0]) return;
     if (InterlockedCompareExchange(&done, 1, 0) != 0) return;
+    int external_xbox = xbl_has_registered_family();
     for (i = 0; i < sizeof(service_classes) / sizeof(service_classes[0]); i++) {
         const WCHAR *name = service_classes[i].class_name;
         WCHAR sub[512];
@@ -13534,6 +13568,7 @@ void uwp_services_register_networking_classes(const WCHAR *dll_path)
         sub[511] = 0;
         const WCHAR xbox[] = L"Windows.Networking.XboxLive.";
         int is_xbox = wcsncmp(name, xbox, ARRAYSIZE(xbox) - 1) == 0;
+        if (is_xbox && external_xbox) continue;
         REGSAM access = KEY_SET_VALUE | (is_xbox ? KEY_QUERY_VALUE : 0);
         if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, sub, 0, NULL, 0, access, NULL,
                             &key, NULL) != ERROR_SUCCESS)
