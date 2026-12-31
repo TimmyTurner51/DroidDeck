@@ -9185,8 +9185,8 @@ typedef struct {
  * binary snapshot (version=1 + 16-byte header + count + TLV records 0x01=IPv4 / 0x02=IPv6). */
 static int xbl_sda_extract_ip(const unsigned char *data, UINT32 len, xbl_decoded_ip *out)
 {
-    int have_pub4 = 0, have_priv4 = 0, have_teredo4 = 0, have_ip6 = 0;
-    unsigned char pub4[4] = {0}, priv4[4] = {0}, teredo4[4] = {0}, ip6[16] = {0};
+    int have_pub4 = 0, have_priv4 = 0, have_ip6 = 0;
+    unsigned char pub4[4] = {0}, priv4[4] = {0}, ip6[16] = {0};
 
     memset(out, 0, sizeof(*out));
     if (!data || len < 6) return 0;
@@ -9207,16 +9207,8 @@ static int xbl_sda_extract_ip(const unsigned char *data, UINT32 len, xbl_decoded
                 pos += 4;
             } else if (tag == 0x02 && pos + 16 <= len) {
                 const unsigned char *a6 = data + pos;
-                if (a6[0] == 0x20 && a6[1] == 0x01 && a6[2] == 0x00 && a6[3] == 0x00) {
-                    unsigned char dec[4] = {
-                        (unsigned char)(a6[12] ^ 0xff), (unsigned char)(a6[13] ^ 0xff),
-                        (unsigned char)(a6[14] ^ 0xff), (unsigned char)(a6[15] ^ 0xff)
-                    };
-                    if (xbl_ipv4_is_public(dec) && !have_teredo4) {
-                        memcpy(teredo4, dec, 4);
-                        have_teredo4 = 1;
-                    }
-                }
+                /* A Teredo mapping is part of an IPv6 address. Its embedded
+                 * NAT address is not an IPv4 endpoint for application traffic. */
                 if (!have_ip6) { memcpy(ip6, a6, 16); have_ip6 = 1; }
                 pos += 16;
             } else {
@@ -9230,9 +9222,9 @@ static int xbl_sda_extract_ip(const unsigned char *data, UINT32 len, xbl_decoded
         memcpy(out->ip4, pub4, 4);
         return 1;
     }
-    if (have_teredo4) {
-        out->family = 2;
-        memcpy(out->ip4, teredo4, 4);
+    if (have_ip6) {
+        out->family = 23;
+        memcpy(out->ip6, ip6, 16);
         return 1;
     }
     if (have_priv4) {
@@ -9240,12 +9232,21 @@ static int xbl_sda_extract_ip(const unsigned char *data, UINT32 len, xbl_decoded
         memcpy(out->ip4, priv4, 4);
         return 1;
     }
-    if (have_ip6) {
-        out->family = 23;
-        memcpy(out->ip6, ip6, 16);
-        return 1;
-    }
     return 0;
+}
+
+
+static int xbl_ep_needs_tunnel(const unsigned char *snapshot, UINT32 len)
+{
+    xbl_decoded_ip ip;
+    return xbl_sda_extract_ip(snapshot, len, &ip) && ip.family == 23 &&
+           ip.ip6[0] == 0x20 && ip.ip6[1] == 0x01 && ip.ip6[2] == 0 && ip.ip6[3] == 0;
+}
+
+/* An acceptor range describes possible ports, not a negotiated port. */
+static UINT16 xbl_ep_fixed_port(UINT16 lower, UINT16 upper)
+{
+    return lower == upper ? lower : 0;
 }
 
 static void xbl_write_sockaddr_bytes(const xbl_decoded_ip *ip, UINT16 port,
@@ -9538,7 +9539,7 @@ static HRESULT __stdcall xbl_ep_DeleteAsync(xbl_ep_object *self, void **out)
 static HRESULT __stdcall xbl_ep_GetRemoteSocketAddressBytes(xbl_ep_object *self, UINT32 len, unsigned char *buf)
 {
     xbl_decoded_ip ip;
-    UINT16 port = xbl_parse_port_w(self->remote_port, self->tmpl && self->tmpl->acc_lower ? self->tmpl->acc_lower : 3074);
+    UINT16 port = xbl_parse_port_w(self->remote_port, self->tmpl ? xbl_ep_fixed_port(self->tmpl->acc_lower, self->tmpl->acc_upper) : 0);
     memset(&ip, 0, sizeof ip);
     if (self->remote && xbl_sda_extract_ip(self->remote->snapshot, self->remote->snapshot_len, &ip)) {
         xbl_write_sockaddr_bytes(&ip, port, len, buf);
@@ -9621,8 +9622,8 @@ static HRESULT __stdcall xbl_ep_get_RemoteHostName(xbl_ep_object *self, void **o
 static HRESULT __stdcall xbl_ep_get_RemotePort(xbl_ep_object *self, hstring_t *out)
 {
     if (!out) return E_POINTER;
-    *out = svc_string(self->remote_port[0] ? self->remote_port : L"3074");
-    svc_tracef("xbl_ep_get_RemotePort -> %ls", self->remote_port[0] ? self->remote_port : L"3074");
+    *out = svc_string(self->remote_port[0] ? self->remote_port : L"0");
+    svc_tracef("xbl_ep_get_RemotePort -> %ls", self->remote_port[0] ? self->remote_port : L"0");
     return S_OK;
 }
 static HRESULT __stdcall xbl_ep_get_LocalHostName(xbl_ep_object *self, void **out)
@@ -9845,10 +9846,23 @@ static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
     if (!out) return E_POINTER;
     svc_trace("xbl_ept CreateEndpointPairAsync");
     res = (xbl_ep_result_object *)calloc(1, sizeof(*res));
+    if (!res) return E_OUTOFMEMORY;
+    res->base.vtbl = xbl_ep_result_vtable;
+    res->base.refs = 1;
+    res->base.name = "Windows.Networking.XboxLive.XboxLiveEndpointPairCreationResult";
+    res->device_addr = (xbl_devaddr_object *)dev_addr;
+    if (res->device_addr) svc_AddRef(&res->device_addr->base);
+    /* The socket-only backend cannot establish a Teredo association.
+     * Return the device and a failed result without exposing a bogus pair. */
+    if (res->device_addr && xbl_ep_needs_tunnel(res->device_addr->snapshot,
+                                                res->device_addr->snapshot_len)) {
+        res->status = 2; /* XboxLiveEndpointPairCreationStatus_NoCompatibleNetworkPaths */
+        svc_trace("xbl_ept no compatible path: Teredo association unavailable");
+        return async_operation_iid(&svc_iid_async_op_xbl_ep_result, S_OK, res, out);
+    }
     pair = (xbl_ep_object *)calloc(1, sizeof(*pair));
-    if (!res || !pair) {
-        free(res);
-        free(pair);
+    if (!pair) {
+        xbl_ep_result_Release(res);
         return E_OUTOFMEMORY;
     }
     pair->base.vtbl = xbl_ep_vtable;
@@ -9867,16 +9881,12 @@ static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
         _snwprintf(pair->local_port, 15, L"%u", (unsigned)picked);
     }
     if (ap && ap[0]) wcsncpy(pair->remote_port, ap, 15);
-    else if (self->acc_lower) _snwprintf(pair->remote_port, 15, L"%u", (unsigned)self->acc_lower);
-    pair->state = 4; /* XboxLiveEndpointPairState_Ready */
+    else _snwprintf(pair->remote_port, 15, L"%u",
+                    (unsigned)xbl_ep_fixed_port(self->acc_lower, self->acc_upper));
+    pair->state = 3; /* XboxLiveEndpointPairState_Ready */
     svc_tracef("xbl_ept pair local_port=%ls remote_port=%ls tmpl=%ls",
                pair->local_port, pair->remote_port, self->name);
 
-    res->base.vtbl = xbl_ep_result_vtable;
-    res->base.refs = 1;
-    res->base.name = "Windows.Networking.XboxLive.XboxLiveEndpointPairCreationResult";
-    res->device_addr = (xbl_devaddr_object *)dev_addr;
-    if (res->device_addr) svc_AddRef(&res->device_addr->base);
     res->pair = pair;
     res->status = 0; /* XboxLiveEndpointPairCreationStatus_Succeeded */
     return async_operation_iid(&svc_iid_async_op_xbl_ep_result, S_OK, res, out);
