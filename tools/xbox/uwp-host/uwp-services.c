@@ -9273,9 +9273,10 @@ static UINT16 xbl_parse_port_w(const WCHAR *s, UINT16 fallback)
 
 typedef struct {
     char name[64];
-    INT32 socket_kind; /* 0 = Datagram (Udp), 1 = Stream (Tcp) */
+    INT32 socket_kind; /* XboxLiveSocketKind: 0 = None, 1 = Datagram (Udp), 2 = Stream (Tcp) */
     UINT16 port_lower;
     UINT16 port_upper;
+    unsigned roles;
 } xbl_sock_desc;
 
 typedef struct {
@@ -9286,6 +9287,7 @@ typedef struct {
     UINT16 acc_lower;
     UINT16 acc_upper;
     BOOLEAN requires_session;
+    unsigned roles;
 } xbl_manifest_tmpl;
 
 static xbl_manifest_tmpl g_xbl_manifest_tmpls[32];
@@ -9308,6 +9310,53 @@ static int xbl_xml_attr(const char *tag, const char *attr, char *out, size_t cap
     memcpy(out, p, n);
     out[n] = '\0';
     return 1;
+}
+
+enum { XBL_INIT = 1, XBL_ACCEPT = 2, XBL_DESKTOP_INIT = 4, XBL_DESKTOP_ACCEPT = 8 };
+
+static INT32 xbl_socket_kind(const char *protocol)
+{
+    if (!_stricmp(protocol, "Udp")) return 1;
+    if (!_stricmp(protocol, "Tcp")) return 2;
+    return 0;
+}
+
+/* Inspect only this declaration. Never treat a usage as proof of authorization. */
+static unsigned xbl_declared_roles(const char *start, int association)
+{
+    const char *name = association ? "SecureDeviceAssociationUsage" : "SecureDeviceSocketUsage";
+    const char *stop = association ? "</SecureDeviceAssociationTemplate>" : "</SocketDescription>";
+    const char *open_end = strchr(start, '>');
+    const char *end = strstr(start, stop);
+    size_t n = strlen(name);
+    unsigned roles = 0;
+    if (!open_end || open_end == start || open_end[-1] == '/' || !end || open_end >= end) return 0;
+    start = open_end + 1;
+    while ((start = strchr(start, '<')) && start < end) {
+        if (!strncmp(start, "<!--", 4)) {
+            start = strstr(start + 4, "-->");
+            if (!start || start >= end) return 0;
+            start += 3;
+            continue;
+        }
+        start++;
+        const char *close = strchr(start, '>');
+        if (!close || close > end) return 0;
+        if ((size_t)(close-start) > n && !strncmp(start, name, n) &&
+            strchr(" \t\r\n", start[n]) && close-start < 512) {
+            char tag[512], type[64];
+            memcpy(tag, start, close-start);
+            tag[close-start] = 0;
+            if (xbl_xml_attr(tag, "Type", type, sizeof(type))) {
+                if (!association && !strcmp(type, "Initiate")) roles |= XBL_INIT;
+                if (!association && !strcmp(type, "Accept")) roles |= XBL_ACCEPT;
+                if (association && !strcmp(type, "InitiateFromWindowsDesktop")) roles |= XBL_DESKTOP_INIT;
+                if (association && !strcmp(type, "AcceptOnWindowsDesktop")) roles |= XBL_DESKTOP_ACCEPT;
+            }
+        }
+        start = close + 1;
+    }
+    return roles;
 }
 
 static void xbl_parse_port_range(const char *s, UINT16 *lo, UINT16 *hi)
@@ -9388,7 +9437,8 @@ static void xbl_load_network_manifest_once(void)
                     if (xbl_xml_attr(tag, "Name", name, sizeof name)) {
                         snprintf(descs[ndesc].name, sizeof descs[ndesc].name, "%s", name);
                         xbl_xml_attr(tag, "SecureIpProtocol", proto, sizeof proto);
-                        descs[ndesc].socket_kind = (_stricmp(proto, "Tcp") == 0) ? 1 : 0;
+                        descs[ndesc].socket_kind = xbl_socket_kind(proto);
+                        descs[ndesc].roles = xbl_declared_roles(p, 0);
                         xbl_xml_attr(tag, "BoundPort", port_s, sizeof port_s);
                         xbl_parse_port_range(port_s, &descs[ndesc].port_lower, &descs[ndesc].port_upper);
                         ndesc++;
@@ -9414,6 +9464,7 @@ static void xbl_load_network_manifest_once(void)
                         UINT32 di;
                         memset(mt, 0, sizeof(*mt));
                         MultiByteToWideChar(CP_UTF8, 0, tname, -1, mt->name, 127);
+                        mt->roles = xbl_declared_roles(p, 1);
                         char policy[32];
                         mt->requires_session = xbl_xml_attr(tag, "MultiplayerSessionRequirement", policy, sizeof policy)
                             && !_stricmp(policy, "Required");
@@ -9422,11 +9473,13 @@ static void xbl_load_network_manifest_once(void)
                         for (di = 0; di < ndesc; di++) {
                             if (_stricmp(descs[di].name, init_n) == 0) {
                                 mt->socket_kind = descs[di].socket_kind;
+                                mt->roles |= descs[di].roles & XBL_INIT;
                                 mt->init_lower = descs[di].port_lower;
                                 mt->init_upper = descs[di].port_upper;
                             }
                             if (_stricmp(descs[di].name, acc_n) == 0) {
                                 mt->socket_kind = descs[di].socket_kind;
+                                mt->roles |= descs[di].roles & XBL_ACCEPT;
                                 mt->acc_lower = descs[di].port_lower;
                                 mt->acc_upper = descs[di].port_upper;
                             }
@@ -9473,6 +9526,7 @@ typedef struct {
     UINT16 acc_lower;
     UINT16 acc_upper;
     BOOLEAN requires_session;
+    unsigned roles;
 } xbl_ept_object;
 
 typedef struct {
@@ -9971,6 +10025,9 @@ static HRESULT xbl_ept_create_pair_impl(xbl_ept_object *self, void *dev_addr,
             len = base64_encode(res->device_addr->snapshot, res->device_addr->snapshot_len, encoded);
         const char *role = uwp_session_peer(encoded, len, res->session_resource);
         svc_tracef("xbl_ept session required peer=%s", role);
+        svc_tracef("xbl_ept declarations socket=%d initiate=%u accept=%u desktop_out=%u desktop_in=%u",
+                   (int)self->socket_kind, !!(self->roles & XBL_INIT), !!(self->roles & XBL_ACCEPT),
+                   !!(self->roles & XBL_DESKTOP_INIT), !!(self->roles & XBL_DESKTOP_ACCEPT));
         if (len && res->session_resource[0]) {
             int available;
             HRESULT hr = xbl_platform_create(self->name, res->device_addr->snapshot,
@@ -10054,7 +10111,7 @@ static HRESULT __stdcall xbl_ept_get_Name(xbl_ept_object *self, hstring_t *out)
 static HRESULT __stdcall xbl_ept_get_SocketKind(xbl_ept_object *self, INT32 *out)
 {
     if (!out) return E_POINTER;
-    *out = self->socket_kind; /* 0 = Datagram, 1 = Stream */
+    *out = self->socket_kind; /* XboxLiveSocketKind: 1 = Datagram, 2 = Stream */
     svc_tracef("xbl_ept_get_SocketKind -> %d", (int)self->socket_kind);
     return S_OK;
 }
@@ -10143,6 +10200,7 @@ static xbl_ept_object *xbl_ept_from_manifest(const WCHAR *name)
     obj->base.vtbl = xbl_ept_vtable;
     obj->base.refs = 1;
     obj->base.name = "Windows.Networking.XboxLive.XboxLiveEndpointPairTemplate";
+    obj->socket_kind = 1; /* XboxLiveSocketKind_Datagram */
     obj->acc_lower = 3074;
     obj->acc_upper = 3074;
     if (name) {
@@ -10155,6 +10213,7 @@ static xbl_ept_object *xbl_ept_from_manifest(const WCHAR *name)
                 obj->acc_lower = g_xbl_manifest_tmpls[i].acc_lower;
                 obj->acc_upper = g_xbl_manifest_tmpls[i].acc_upper;
                 obj->requires_session = g_xbl_manifest_tmpls[i].requires_session;
+                obj->roles = g_xbl_manifest_tmpls[i].roles;
                 break;
             }
         }
