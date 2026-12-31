@@ -11,6 +11,7 @@ import org.bouncycastle.tls.DatagramTransport;
 final class TeredoLabTransport implements DatagramTransport {
     static final int MTU = 1280;
     private final DatagramSocket udp;
+    private final TeredoQualification qualification;
     private final InetSocketAddress peer;
     private final byte[] here, there;
     private final int src, dst;
@@ -27,7 +28,8 @@ final class TeredoLabTransport implements DatagramTransport {
                 .putShort((short)0).putShort((short)~port).putInt(~0xc6336401).array();
     }
 
-    TeredoLabTransport(DatagramSocket socket, InetSocketAddress target, boolean accept, byte[] srcAddress, byte[] dstAddress) throws IOException {
+    TeredoLabTransport(DatagramSocket socket, InetSocketAddress target, boolean accept, byte[] srcAddress, byte[] dstAddress, TeredoQualification q) throws IOException {
+        qualification=q;
         udp = socket;
         peer = target;
         responder = accept;
@@ -42,6 +44,7 @@ final class TeredoLabTransport implements DatagramTransport {
             here = srcAddress.clone();
             there = dstAddress.clone();
         }
+        if (q!=null) q.maintain(peer);
         src = accept ? 52001 : 52002;
         dst = accept ? 52002 : 52001;
         if (accept && !simultaneous) {
@@ -64,6 +67,7 @@ final class TeredoLabTransport implements DatagramTransport {
     }
     private void bubble() throws IOException {
         byte[] packet = header(59,0);
+        if (qualification!=null) qualification.address();
         udp.send(new DatagramPacket(packet,packet.length,peer));
     }
     private void awaitBubble(int ms) throws IOException {
@@ -92,6 +96,7 @@ final class TeredoLabTransport implements DatagramTransport {
                 .putShort((short)0).put(data,offset,len);
         int check=checksum(frame);
         b.putShort(46,(short)(check==0 ? 65535 : check));
+        if (qualification!=null) qualification.address();
         udp.send(new DatagramPacket(frame,frame.length,peer));
     }
     public int receive(byte[] buf,int off,int len,int wait) throws IOException {
@@ -103,9 +108,17 @@ final class TeredoLabTransport implements DatagramTransport {
         while (true) {
             long left=deadline-System.nanoTime();
             if (left<=0) return -1;
-            udp.setSoTimeout((int)Math.max(1,TimeUnit.NANOSECONDS.toMillis(left)));
-            DatagramPacket packet=new DatagramPacket(raw,raw.length);
-            try { udp.receive(packet); } catch (SocketTimeoutException timeout) { return -1; }
+            int timeout=(int)Math.max(1,TimeUnit.NANOSECONDS.toMillis(left));
+            DatagramPacket packet;
+            if (qualification!=null) {
+                packet=qualification.receive(timeout);
+                if (packet==null) return -1;
+                raw=packet.getData();
+            } else {
+                udp.setSoTimeout(timeout);
+                packet=new DatagramPacket(raw,raw.length);
+                try { udp.receive(packet); } catch (SocketTimeoutException expired) { return -1; }
+            }
             if (!peer.equals(packet.getSocketAddress())) continue;
             int n=packet.getLength();
             if (n<40 || n>MTU || (raw[0]&0xf0)!=0x60 || u16(raw,4)!=n-40 || raw[7]==0 ||

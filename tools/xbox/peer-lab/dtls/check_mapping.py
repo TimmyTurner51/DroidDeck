@@ -1,4 +1,4 @@
-"""Bounded Teredo mapping check for a PC and its USB-connected Android device on one LAN."""
+"""Bounded Teredo mapping check for a PC and its USB-connected Android device."""
 import argparse
 import hashlib
 import ipaddress
@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parent
 CLASS = "org.droiddeck.peer.QualifiedCheck"
@@ -23,7 +24,7 @@ def pump(stream, output):
     output.put(None)
 
 
-def exchange(commands, hosts, lan):
+def exchange(commands, hosts, lan, independent):
     processes, streams = [], []
     try:
         for cmd in commands:
@@ -33,12 +34,13 @@ def exchange(commands, hosts, lan):
             threading.Thread(target=pump, args=(p.stdout, streams[-1]), daemon=True).start()
 
         def expect(i, prefix, timeout):
+            end = time.monotonic() + timeout
             for _ in range(12):
-                line = streams[i].get(timeout=timeout)
+                line = streams[i].get(timeout=max(0, end-time.monotonic()))
                 if line is None:
                     raise RuntimeError("Peer exited early")
                 if line.startswith(b"STOP "):
-                    raise RuntimeError("Peer stopped: " + line[5:].decode("ascii", "replace"))
+                    raise RuntimeError(("PC" if i == 0 else "Android") + " stopped: " + line[5:].decode("ascii", "replace"))
                 if line.startswith(prefix):
                     return line
             raise RuntimeError("Missing status")
@@ -48,11 +50,16 @@ def exchange(commands, hosts, lan):
         for _, port, address in bindings:
             if not port.isdigit() or not re.fullmatch(b"20010000[0-9a-f]{24}", address):
                 raise RuntimeError("Invalid binding")
-        if bindings[0][2][-8:] != bindings[1][2][-8:]:
-            raise RuntimeError("Different public gateways")
-        if bindings[0][2][-12:-8] == bindings[1][2][-12:-8]:
+        for _, _, address in bindings:
+            ip = ipaddress.IPv4Address(int(address[-8:], 16) ^ 0xffffffff)
+            if not ip.is_global or ip.is_multicast:
+                raise RuntimeError("Non-public mapping")
+        distinct = bindings[0][2][-8:] != bindings[1][2][-8:]
+        if distinct != independent:
+            raise RuntimeError("Public gateway comparison disagrees with selected mode")
+        if bindings[0][2][-12:] == bindings[1][2][-12:]:
             raise RuntimeError("Duplicate mappings")
-        print("Two distinct ports on a shared public address, stable across servers", flush=True)
+        print("Distinct public addresses" if distinct else "Shared public address", flush=True)
         key = secrets.token_hex(32).encode()
         for i in (1, 0):
             _, port, address = bindings[1-i]
@@ -64,17 +71,9 @@ def exchange(commands, hosts, lan):
         for i in range(2):
             expect(i, b"AUTHENTICATED", 20)
         print("Both peers authenticated", flush=True)
-        for phase in range(3):
-            if phase:
-                for i in range(2):
-                    expect(i, f"REFRESH {phase}".encode(), 40)
-                print("Both mappings refreshed", phase, flush=True)
-                for p in reversed(processes):
-                    p.stdin.write(b"GO\n")
-                    p.stdin.flush()
-            for i in range(2):
-                expect(i, f"VERIFIED {(phase+1)*16}".encode(), 10)
-            print("Verified round trips", (phase+1)*16, flush=True)
+        for phase, count in (("active", 48), ("idle then resumed", 96)):
+            renewals = [int(expect(i, f"VERIFIED {count} ".encode(), 65).split()[2]) for i in range(2)]
+            print(phase, count, "round trips, cumulative renewals", renewals, flush=True)
         for p in processes:
             if p.wait(timeout=10):
                 raise RuntimeError("Peer did not exit cleanly")
@@ -92,7 +91,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ctl", type=Path, required=True)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--lan", action="store_true", help="Pin outer traffic to LAN ports after qualification")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--independent", action="store_true", help="Require distinct public addresses")
+    mode.add_argument("--lan", action="store_true", help="Pin outer traffic to LAN ports after qualification")
     args = parser.parse_args()
     ctl = [sys.executable, str(args.ctl), "--serial", args.serial]
 
@@ -104,26 +105,27 @@ def main():
     stage = "/data/local/tmp/dd-peer-" + secrets.token_hex(12) + ".jar"
     claim = json.loads(run("reserve", "--purpose", "Teredo lab", "--agent", "peer-lab",
                            "--session", "mapping", "--wait", "15"))
+    os.environ["ADB_SERIAL"] = claim["deviceSerial"]
     os.environ["DD_LEASE"] = claim["lease"]
     try:
         if claim["deviceSerial"] != args.serial or json.loads(run("state"))["session"]["phase"] != "IDLE":
             raise RuntimeError("Device unavailable")
         phone = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/", run("adb", "shell", "ip -4 addr show wlan0"))[1]
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect((phone, 50001))
+            s.connect(("win1910.ipv6.microsoft.com", 3544) if args.independent else (phone, 50001))
             pc = s.getsockname()[0]
-        if not ipaddress.ip_address(phone).is_private or ipaddress.ip_address(pc) not in ipaddress.ip_network(phone+"/24", False):
+        if not ipaddress.ip_address(phone).is_private or (not args.independent and ipaddress.ip_address(pc) not in ipaddress.ip_network(phone+"/24", False)):
             raise RuntimeError("Use a shared private Wi-Fi /24")
         try:
             run("adb", "push", str(jar), stage)
             run("adb", "shell", "chmod", "444", stage)
             if run("adb", "shell", "sha256sum", stage).split()[0] != digest:
                 raise RuntimeError("Device copy mismatch")
-            opt = ["lan"] if args.lan else []
+            opt = ["independent"] if args.independent else ["lan"] if args.lan else []
             windows = ["java", "-cp", str(ROOT / "classes")+os.pathsep+str(ROOT / "*"), CLASS, "connect", pc]
             android = ctl + ["adb", "shell", "-T", "CLASSPATH="+stage, "app_process", "/system/bin",
                              CLASS, "accept", phone]
-            exchange([windows + opt, android + opt], [pc, phone], args.lan)
+            exchange([windows + opt, android + opt], [pc, phone], args.lan, args.independent)
         finally:
             run("adb", "shell", "rm", "-f", stage)
             print("Temporary device JAR removed")

@@ -6,6 +6,7 @@ import java.nio.ByteBuffer;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ArrayBlockingQueue;
 
 /** Bounded RFC 4380 solicitation and refresh. Nonce correlation is not peer authentication. */
 public final class TeredoQualification implements Closeable {
@@ -15,7 +16,11 @@ public final class TeredoQualification implements Closeable {
     private final byte[] link = new byte[16];
     private final InetAddress server, alternate;
     private byte[] mapping;
-    private long refreshBy;
+    private volatile long refreshBy;
+    private volatile int renewals;
+    private InetSocketAddress peer;
+    private Thread reader;
+    private final ArrayBlockingQueue<DatagramPacket> inbox = new ArrayBlockingQueue<>(64);
     private final int flags=RANDOM.nextInt() & 0x3cff;
 
     public TeredoQualification(InetAddress local) throws IOException {
@@ -102,7 +107,10 @@ public final class TeredoQualification implements Closeable {
                 socket.setSoTimeout((int)Math.max(1,TimeUnit.NANOSECONDS.toMillis(left)));
                 DatagramPacket p=new DatagramPacket(new byte[1400],1400);
                 try { socket.receive(p); } catch(SocketTimeoutException ex) { break; }
-                if(!p.getAddress().equals(target)||p.getPort()!=3544) continue;
+                if (!p.getAddress().equals(target) || p.getPort()!=3544) {
+                    route(p);
+                    continue;
+                }
                 try { return parse(Arrays.copyOf(p.getData(),p.getLength()),nonce,link,target.getAddress()); }
                 catch(IOException e) { System.out.println("Discarded RA: "+e.getMessage()); }
             }
@@ -122,16 +130,69 @@ public final class TeredoQualification implements Closeable {
         refreshBy=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
     }
 
-    void refresh() throws IOException {
+    private void route(DatagramPacket packet) {
+        if (peer!=null && peer.equals(packet.getSocketAddress())) inbox.offer(packet);
+    }
+
+    synchronized void maintain(InetSocketAddress endpoint) throws IOException {
+        address();
+        if (reader!=null) throw new IOException("Already running");
+        peer=endpoint;
+        reader=new Thread(this::runReader,"Teredo maintenance");
+        reader.setDaemon(true);
+        reader.start();
+    }
+
+    private void runReader() {
+        try {
+            while (!socket.isClosed()) {
+                long wait=refreshBy-System.nanoTime()-TimeUnit.SECONDS.toNanos(12);
+                if (wait<=0) {
+                    refresh();
+                    renewals++;
+                    continue;
+                }
+                socket.setSoTimeout((int)Math.max(1,TimeUnit.NANOSECONDS.toMillis(wait)));
+                DatagramPacket p=new DatagramPacket(new byte[1400],1400);
+                try { socket.receive(p); route(p); }
+                catch (SocketTimeoutException ignored) { continue; }
+            }
+        } catch (IOException failure) {
+            if (!socket.isClosed()) System.out.println("STOP maintenance-"+failure.getClass().getSimpleName());
+        } finally {
+            close();
+        }
+    }
+
+    int renewals() { return renewals; }
+
+    DatagramPacket receive(int millis) throws IOException {
+        long end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(millis);
+        while (true) {
+            address();
+            long left=end-System.nanoTime();
+            if (left<=0) return null;
+            try {
+                DatagramPacket packet=inbox.poll(Math.min(left,250000000L),TimeUnit.NANOSECONDS);
+                if (packet!=null) {
+                    address();
+                    return packet;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException();
+            }
+        }
+    }
+
+    private void refresh() throws IOException {
         if (mapping==null || System.nanoTime()-refreshBy>=0) {
-            mapping=null;
             throw new IOException("Stale mapping");
         }
         byte[] previous=mapping;
-        mapping=null;
         byte[] fresh=observe(server);
         checkedRefresh(previous,fresh,refreshBy,System.nanoTime());
-        mapping=fresh;
+
         refreshBy=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
     }
 
@@ -140,12 +201,12 @@ public final class TeredoQualification implements Closeable {
         if (!Arrays.equals(previous,fresh)) throw new IOException("Mapping changed");
     }
 
-    byte[] address() throws IOException {
-        if (mapping==null || System.nanoTime()-refreshBy>=0) throw new IOException("Unqualified");
+    synchronized byte[] address() throws IOException {
+        if (socket.isClosed() || mapping==null || System.nanoTime()-refreshBy>=0) throw new IOException("Unqualified");
         return ByteBuffer.allocate(16).putInt(0x20010000).put(server.getAddress())
                 .putShort((short)flags).put(mapping).array();
     }
-    public void close() { mapping=null; socket.close(); }
+    public synchronized void close() { mapping=null; socket.close(); inbox.clear(); }
 
     public static void main(String[] args) throws Exception {
         try(TeredoQualification probe=new TeredoQualification(InetAddress.getByName(args[0]))) {

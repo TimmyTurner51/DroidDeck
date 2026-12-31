@@ -15,17 +15,20 @@ public final class PeerChannel implements Closeable {
     private static final int HANDSHAKE_MS = 8000;
     private static final byte[] LABEL = {68, 68, 45, 76, 65, 66, 1};
     private final DatagramSocket udp;
+    private final TeredoQualification qualification;
     private DTLSTransport transport;
     private volatile State state = State.BOUND;
 
     public PeerChannel(InetSocketAddress local) throws IOException {
         if (local.isUnresolved() || local.getAddress().isAnyLocalAddress())
             throw new IllegalArgumentException("An explicit local interface is required");
+        qualification=null;
         udp = new DatagramSocket(local);
     }
 
     PeerChannel(TeredoQualification qualified) throws IOException {
         qualified.address();
+        qualification=qualified;
         udp=qualified.socket;
     }
 
@@ -56,7 +59,7 @@ public final class PeerChannel implements Closeable {
         byte[] key = secret.clone();
         try {
             if (!directLab) udp.connect(peer);
-            DatagramTransport raw = directLab ? new TeredoLabTransport(udp, peer, accept, here, there) : new UDPTransport(udp, 1280);
+            DatagramTransport raw = directLab ? new TeredoLabTransport(udp, peer, accept, here, there, qualification) : new UDPTransport(udp, 1280);
             BcTlsCrypto crypto = new BcTlsCrypto(new SecureRandom());
             if (accept) {
                 TlsPSKIdentityManager ids = new TlsPSKIdentityManager() {
