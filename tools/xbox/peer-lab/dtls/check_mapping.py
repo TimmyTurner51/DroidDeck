@@ -24,7 +24,7 @@ def pump(stream, output):
     output.put(None)
 
 
-def exchange(commands, hosts, lan, independent):
+def exchange(commands, hosts, lan, independent, silent):
     processes, streams = [], []
     try:
         for cmd in commands:
@@ -66,7 +66,7 @@ def exchange(commands, hosts, lan, independent):
             lines = [address]
             if lan:
                 lines.extend([hosts[1-i].encode(), port])
-            processes[i].stdin.write(b"\n".join(lines + [key, b""]))
+            processes[i].stdin.write(b"\n".join(lines + [key, b"SILENT" if silent else b"KEEP", b""]))
             processes[i].stdin.flush()
         for i in range(2):
             expect(i, b"AUTHENTICATED", 20)
@@ -74,7 +74,7 @@ def exchange(commands, hosts, lan, independent):
         for phase, count in (("active", 48), ("idle then resumed", 96)):
             if count == 96:
                 idle = [int(expect(i, b"IDLE ", 80).split()[1]) for i in range(2)]
-                print("65 seconds idle, renewals", idle, flush=True)
+                print("65 seconds idle", "silent" if silent else "with keepalives", "renewals", idle, flush=True)
             renewals = [int(expect(i, f"VERIFIED {count} ".encode(), 65).split()[2]) for i in range(2)]
             print(phase, count, "round trips, cumulative renewals", renewals, flush=True)
         for p in processes:
@@ -97,6 +97,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--independent", action="store_true", help="Require distinct public addresses")
     mode.add_argument("--lan", action="store_true", help="Pin outer traffic to LAN ports after qualification")
+    parser.add_argument("--silent", action="store_true", help="Disable protected lab peer keepalives")
     args = parser.parse_args()
     ctl = [sys.executable, str(args.ctl), "--serial", args.serial]
 
@@ -128,7 +129,7 @@ def main():
             windows = ["java", "-cp", str(ROOT / "classes")+os.pathsep+str(ROOT / "*"), CLASS, "connect", pc]
             android = ctl + ["adb", "shell", "-T", "CLASSPATH="+stage, "app_process", "/system/bin",
                              CLASS, "accept", phone]
-            exchange([windows + opt, android + opt], [pc, phone], args.lan, args.independent)
+            exchange([windows + opt, android + opt], [pc, phone], args.lan, args.independent, args.silent)
         finally:
             run("adb", "shell", "rm", "-f", stage)
             print("Temporary device JAR removed")

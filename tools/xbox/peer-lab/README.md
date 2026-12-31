@@ -48,11 +48,18 @@ jar cf peer.jar -C classes .
 java -Xmx3g -cp "$env:ANDROID_HOME\build-tools\36.1.0\lib\d8.jar" com.android.tools.r8.D8 --min-api 28 --lib "$env:ANDROID_HOME\platforms\android-35\android.jar" --output peer.dex.jar peer.jar bcprov-jdk18on-1.87.jar bcutil-jdk18on-1.87.jar bctls-jdk18on-1.87.jar
 python -B check_mapping.py --ctl $ctl --serial $serial --lan
 python -B check_mapping.py --ctl $ctl --serial $serial
+python -B check_mapping.py --ctl $ctl --serial $serial --independent
 ```
 
-Both modes require a private Wi-Fi /24 and distinct ports on the same public IPv4 address. Only the controller should read the peers' BOUND output. It exchanges addresses and a fresh lab key over private pipes and USB. With --lan the outer destination is the peer's private socket. Without it, the test requires NAT hairpinning through the shared public address. The latter timed out waiting for a matching bubble before DTLS. Neither mode tests peers behind separate gateways.
+Choose one invocation for the current topology. The trusted controller passes only the two devices' observed mappings and a fresh test key through private pipes and USB. Keep raw BOUND output private.
 
-The LAN run completed 48 authenticated round trips in three groups of 16. Between groups both sides pause for 21 seconds and refresh on the same bound socket, then synchronize before resuming. A changed mapping, missed 30-second deadline or failed refresh ends the test. This bounded check does not maintain an idle mapping indefinitely or multiplex refresh traffic with ongoing game packets.
+* With --lan, use a shared Wi-Fi /24. The outer destination is the private peer socket.
+* Without a flag, use the same Wi-Fi /24 and the peer's public mapping. This requires hairpinning. Our shared-gateway run timed out before DTLS while waiting for a matching bubble.
+* With --independent, connect the phone's Wi-Fi to a separate internet connection, such as a cellular hotspot. Leave the PC on its usual internet connection and keep USB attached. This mode requires distinct public IPv4 addresses and uses simultaneous direct bubbles. It stops if either device has inconsistent mappings across servers.
+
+One reader owns the socket. It forwards pinned peer datagrams into a bounded queue, including while a solicitation is outstanding. Renewal starts 18 seconds into a 30-second lifetime. Changed mappings, expired deadlines and exhausted retries close the path. This maintains the server mapping for the life of the channel. A remote NAT can apply separate peer filtering or expiry.
+
+The check sends 48 paced encrypted exchanges, waits 65 seconds without peer data, verifies at least three renewals during that interval, then attempts 48 more exchanges on the same DTLS association. Packet loss can fail this test because application datagrams are not retransmitted.
 
 ## Association lifetime
 
@@ -71,3 +78,5 @@ The separate DTLS channel passed 40 round trips on Wi-Fi IPv4 and another 40 ove
 [Android IpSecManager](https://developer.android.com/reference/android/net/IpSecManager) provides socket transforms. [XboxLiveEndpointPair](https://learn.microsoft.com/en-us/uwp/api/windows.networking.xboxlive.xboxliveendpointpair) adds provider-managed path selection, peer security and lifetime. [Multiplayer Session Directory](https://learn.microsoft.com/en-us/gaming/gdk/docs/services/multiplayer/mpsd/live-mpsd-overview) supplies session and address information. The lab does not turn session data into peer credentials.
 
 The published [CreateEndpointPairAsync interface](https://learn.microsoft.com/en-us/uwp/api/windows.networking.xboxlive.xboxliveendpointpairtemplate.createendpointpairasync) takes a device address and optional behaviors. It exposes no parameter for importing matchmaking credentials. The [creation status API](https://learn.microsoft.com/en-us/uwp/api/windows.networking.xboxlive.xboxliveendpointpaircreationstatus) distinguishes path failure from rejection of either system's authorization. Preserve those outcomes when integrating an authorized provider. A path failure alone does not establish that an authorization request failed.
+
+A network manifest can require a multiplayer session for a specific association template. Preserve the requirement alongside the initiator and acceptor socket descriptions. A future provider must validate the applicable session and peer through its authorized platform context. The current socket backend reads port ranges and protocol and returns NoCompatibleNetworkPaths for a required Teredo path. The lab has no connection to this backend and cannot satisfy the session requirement.

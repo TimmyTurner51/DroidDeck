@@ -36,6 +36,11 @@ public final class QualifiedCheck {
         catch(Exception e) { System.out.println("STOP "+e.getClass().getSimpleName()); System.exit(2); }
     }
 
+    private static void sleepUntil(long start,long millis) throws InterruptedException {
+        long left=millis-(System.nanoTime()-start)/1000000L;
+        if(left>0) Thread.sleep(left);
+    }
+
     static void run(String[] args) throws Exception {
         boolean accept=args[0].equals("accept");
         BufferedReader control=new BufferedReader(new InputStreamReader(System.in,"US-ASCII"));
@@ -55,6 +60,8 @@ public final class QualifiedCheck {
                 peer=new InetSocketAddress(local,port);
             }
             byte[] key=decode(control.readLine(),32);
+            String policy=control.readLine();
+            if (!"SILENT".equals(policy) && !"KEEP".equals(policy)) throw new IOException("Policy");
             try(PeerChannel p=new PeerChannel(q)) {
                 try { p.establish(peer,accept,key,true,here,there); }
                 finally { Arrays.fill(key,(byte)0); }
@@ -62,7 +69,19 @@ public final class QualifiedCheck {
                 for(int phase=0;phase<2;phase++) {
                     int before=q.renewals();
                     if(phase==1) {
-                        Thread.sleep(65000);
+                        if ("SILENT".equals(policy)) {
+                            Thread.sleep(65000);
+                        } else {
+                            long start=System.nanoTime();
+                            for(int tick=1;tick<=4;tick++) {
+                                sleepUntil(start,tick*15000);
+                                byte[] ping={(byte)0xa5,(byte)tick};
+                                p.send(ping);
+                                if(!Arrays.equals(ping,p.receive(5000)))
+                                    throw new IOException("Peer keepalive mismatch");
+                            }
+                            sleepUntil(start,65000);
+                        }
                         if(q.renewals()-before<3 || !Arrays.equals(here,q.address()))
                             throw new IOException("Idle renewals missing");
                         System.out.println("IDLE "+(q.renewals()-before));
