@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <math.h>
 
 static int my_memcmp(const void *a, const void *b, size_t n) {
     const unsigned char *p = (const unsigned char *)a, *q = (const unsigned char *)b;
@@ -65,6 +67,95 @@ static int eq_guid(const GUID *a, const GUID *b) {
     return a && b && my_memcmp(a, b, sizeof(GUID)) == 0;
 }
 
+/* Support batched interface queries on JSON factories and scalar values. */
+#ifndef CO_S_NOTALLINTERFACES
+#define CO_S_NOTALLINTERFACES ((HRESULT)0x00040112L)
+#endif
+static const GUID IID_IMultiQI_ = {0x00000020, 0x0000, 0x0000,
+                                   {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+
+typedef HRESULT (__stdcall *json_qi_fn)(void *, const GUID *, void **);
+typedef ULONG   (__stdcall *json_ref_fn)(void *);
+
+typedef struct {
+    const GUID *pIID;
+    void *pItf;
+    HRESULT hr;
+} json_multi_qi;
+
+typedef struct json_mq {
+    const void *vtbl;
+    LONG refs;
+    void *inner;
+    json_qi_fn qi;
+    json_ref_fn addref;
+    json_ref_fn release;
+} json_mq;
+
+static void web_log(const char *msg);
+static HRESULT __stdcall json_mq_QI(json_mq *self, const GUID *iid, void **out);
+static ULONG __stdcall json_mq_AddRef(json_mq *self)
+{
+    return (ULONG)InterlockedIncrement(&self->refs);
+}
+static ULONG __stdcall json_mq_Release(json_mq *self)
+{
+    LONG left = InterlockedDecrement(&self->refs);
+    if (left <= 0) {
+        if (self->release) self->release(self->inner);
+        HeapFree(GetProcessHeap(), 0, self);
+    }
+    return (ULONG)left;
+}
+static HRESULT __stdcall json_mq_QueryMultiple(json_mq *self, ULONG n, json_multi_qi *qis)
+{
+    ULONG i, got = 0;
+    if (!qis && n) return E_POINTER;
+    for (i = 0; i < n; i++) {
+        qis[i].pItf = NULL;
+        qis[i].hr = (qis[i].pIID && self->qi)
+            ? self->qi(self->inner, qis[i].pIID, &qis[i].pItf)
+            : E_POINTER;
+        if (SUCCEEDED(qis[i].hr)) got++;
+    }
+    if (got == n) return S_OK;
+    if (got) return CO_S_NOTALLINTERFACES;
+    return E_NOINTERFACE;
+}
+static const void *json_mq_vtbl[] = {
+    json_mq_QI, json_mq_AddRef, json_mq_Release, json_mq_QueryMultiple
+};
+static HRESULT __stdcall json_mq_QI(json_mq *self, const GUID *iid, void **out)
+{
+    if (!out) return E_POINTER;
+    if (eq_guid(iid, &IID_IMultiQI_) || eq_guid(iid, &IID_IUnknown_)) {
+        *out = self;
+        json_mq_AddRef(self);
+        return S_OK;
+    }
+    if (self->qi) return self->qi(self->inner, iid, out);
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT json_offer_multiqi(void *inner, json_qi_fn qi, json_ref_fn addref,
+                                  json_ref_fn release, const GUID *iid, void **out)
+{
+    json_mq *wrap;
+    if (!eq_guid(iid, &IID_IMultiQI_)) return S_FALSE;
+    if (!out) return E_POINTER;
+    wrap = (json_mq *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *wrap);
+    if (!wrap) return E_OUTOFMEMORY;
+    wrap->vtbl = json_mq_vtbl;
+    wrap->refs = 1;
+    wrap->inner = inner;
+    wrap->qi = qi;
+    wrap->addref = addref;
+    wrap->release = release;
+    if (addref) addref(inner);
+    *out = wrap;
+    return S_OK;
+}
+
 static int g_trace_on = 0;
 
 static void web_log(const char *msg) {
@@ -80,7 +171,7 @@ static void web_log(const char *msg) {
 
 static void web_log_guid(const char *tag, const GUID *g) {
     if (!g) return;
-    if (g->Data1 == 0x00000003 || g->Data1 == 0x00000018 || g->Data1 == 0x00000020 ||
+    if (g->Data1 == 0x00000003 || g->Data1 == 0x00000018 ||
         g->Data1 == 0x0000001b || g->Data1 == 0x0000001c || g->Data1 == 0x00000038) return;
     char buf[160]; char *p = buf, *e = buf + sizeof(buf) - 1;
     p = append_hex(p, e, GetCurrentThreadId(), 4);
@@ -524,7 +615,10 @@ static void wb_push_escaped(wbuf *b, const WCHAR *s, UINT32 n) {
 /* ---------- wrapped_jo IJsonObject + QI ---------- */
 static HRESULT __stdcall wjo_QI(void *self, const GUID *iid, void **out) {
     wrapped_jo *o = (wrapped_jo *)self;
+    HRESULT mq;
     if (!out) return E_POINTER;
+    mq = json_offer_multiqi(o, wjo_QI, wjo_AddRef, wjo_Release, iid, out);
+    if (mq != S_FALSE) return mq;
     if (eq_guid(iid, &IID_IUnknown_) || eq_guid(iid, &IID_IInspectable_) ||
         eq_guid(iid, &IID_IAgileObject_) || eq_guid(iid, &IID_IJsonObject_)) {
         *out = &o->jo_vtbl;
@@ -617,7 +711,8 @@ static HRESULT __stdcall wjo_GetNamedValue(void *s, hstring_t name, void **ret) 
 }
 static HRESULT __stdcall wjo_SetNamedValue(void *s, hstring_t name, void *val) {
     wrapped_jo *o = (wrapped_jo *)s;
-    return wjo_put(o, name, val, NULL);
+    HRESULT hr = wjo_put(o, name, val, NULL);
+    return hr;
 }
 static HRESULT __stdcall wjo_GetNamedObject(void *s, hstring_t name, void **ret) {
     wrapped_jo *o = (wrapped_jo *)s;
@@ -689,6 +784,61 @@ static HRESULT __stdcall wjo_jv_GetIids(void *s, ULONG *c, GUID **i) { return wj
 static HRESULT __stdcall wjo_jv_GetRCN(void *s, hstring_t *n) { return wjo_GetRCN(from_jv(s), n); }
 static HRESULT __stdcall wjo_jv_GetTL(void *s, int *t) { return wjo_GetTL(from_jv(s), t); }
 static HRESULT __stdcall wjo_jv_get_ValueType(void *s, int *t) { (void)s; if (!t) return E_POINTER; *t = 5; return S_OK; }
+/* Wine's JsonValue can expose a scalar while Stringify returns E_NOTIMPL. */
+static HRESULT append_json_value(wbuf *b, void *value) {
+    raw_jv_vtbl *v = value ? *(raw_jv_vtbl **)value : NULL;
+    hstring_t text = NULL;
+    UINT32 len = 0;
+    int type = 0;
+    HRESULT hr;
+    if (v) {
+        hr = v->Stringify(value, &text);
+        if (SUCCEEDED(hr)) {
+            const WCHAR *raw = g_get_raw(text, &len);
+            if (len) wb_push_str(b, raw, len);
+            if (text) g_del_str(text);
+            return len ? S_OK : E_FAIL;
+        }
+        if (hr != E_NOTIMPL) return hr;
+        hr = v->get_ValueType(value, &type);
+        if (FAILED(hr)) return hr;
+    }
+    switch (type) {
+    case 0:
+        wb_push_str(b, L"null", 4);
+        break;
+    case 1: {
+        boolean_t flag = 0;
+        hr = v->GetBoolean(value, &flag);
+        if (FAILED(hr)) return hr;
+        wb_push_str(b, flag ? L"true" : L"false", flag ? 4 : 5);
+        break;
+    }
+    case 2: {
+        double number;
+        char buf[48];
+        hr = v->GetNumber(value, &number);
+        if (FAILED(hr)) return hr;
+        if (!isfinite(number)) return E_INVALIDARG;
+        int n = snprintf(buf, sizeof buf, "%.17g", number);
+        if (n <= 0 || n >= (int)sizeof buf) return E_FAIL;
+        for (int i = 0; i < n; ++i) wb_push(b, buf[i] == ',' ? '.' : (WCHAR)buf[i]);
+        break;
+    }
+    case 3: {
+        hr = v->GetString(value, &text);
+        if (FAILED(hr)) return hr;
+        const WCHAR *raw = g_get_raw(text, &len);
+        wb_push_escaped(b, raw, len);
+        if (text) g_del_str(text);
+        break;
+    }
+    default:
+        return E_NOTIMPL;
+    }
+    return S_OK;
+}
+
 static HRESULT __stdcall wjo_jv_Stringify(void *s, hstring_t *out) {
     wrapped_jo *o = from_jv(s);
     if (!out) return E_POINTER;
@@ -719,6 +869,7 @@ static HRESULT __stdcall wjo_jv_Stringify(void *s, hstring_t *out) {
     }
     LeaveCriticalSection(&o->lock);
 
+    HRESULT result = S_OK;
     wbuf b = {NULL, 0, 0, 0};
     wb_push(&b, L'{');
     for (UINT32 i = 0; i < n && !b.oom; i++) {
@@ -727,15 +878,8 @@ static HRESULT __stdcall wjo_jv_Stringify(void *s, hstring_t *out) {
         const WCHAR *ks = (g_get_raw && snap[i].key) ? g_get_raw(snap[i].key, &kl) : L"";
         wb_push_escaped(&b, ks, kl);
         wb_push(&b, L':');
-        hstring_t vs = NULL;
-        if (snap[i].val && SUCCEEDED((*(raw_jv_vtbl **)snap[i].val)->Stringify(snap[i].val, &vs)) && vs) {
-            UINT32 vl = 0;
-            const WCHAR *vraw = g_get_raw ? g_get_raw(vs, &vl) : L"null";
-            wb_push_str(&b, vraw, vl);
-            if (g_del_str) g_del_str(vs);
-        } else {
-            wb_push_str(&b, L"null", 4);
-        }
+        result = append_json_value(&b, snap[i].val);
+        if (FAILED(result)) break;
     }
     wb_push(&b, L'}');
     for (UINT32 i = 0; i < n; i++) {
@@ -743,10 +887,10 @@ static HRESULT __stdcall wjo_jv_Stringify(void *s, hstring_t *out) {
         if (snap[i].val) (*(raw_jv_vtbl **)snap[i].val)->Release(snap[i].val);
     }
     if (snap) HeapFree(GetProcessHeap(), 0, snap);
-    if (b.oom) {
+    if (b.oom || FAILED(result)) {
         if (b.p) HeapFree(GetProcessHeap(), 0, b.p);
         *out = NULL;
-        return E_OUTOFMEMORY;
+        return b.oom ? E_OUTOFMEMORY : result;
     }
     HRESULT hr = g_create_str(b.p ? b.p : L"{}", b.p ? b.len : 2, out);
     if (b.p) HeapFree(GetProcessHeap(), 0, b.p);
@@ -849,7 +993,8 @@ static HRESULT __stdcall wjo_map_GetView(void *s, void **view) {
 }
 static HRESULT __stdcall wjo_map_Insert(void *s, hstring_t key, void *val, boolean_t *replaced) {
     wrapped_jo *o = from_map(s);
-    return wjo_put(o, key, val, replaced);
+    HRESULT hr = wjo_put(o, key, val, replaced);
+    return hr;
 }
 static HRESULT __stdcall wjo_map_Remove(void *s, hstring_t key) {
     wrapped_jo *o = from_map(s);
@@ -1037,6 +1182,7 @@ static int wjo_skip_json_value(const WCHAR *s, UINT32 len, UINT32 *pos) {
     return 1;
 }
 
+static HRESULT wrap_scalar(HRESULT hr, void **out);
 static HRESULT wjo_hydrate_from_text(wrapped_jo *o, const WCHAR *s, UINT32 len) {
     if (!o->inner || !s || !g_create_str) return S_OK;
     UINT32 pos = 0;
@@ -1087,7 +1233,12 @@ static HRESULT wjo_hydrate_from_text(wrapped_jo *o, const WCHAR *s, UINT32 len) 
                     }
                 }
             }
-            HRESULT phr = wjo_put(o, kstr, val, NULL);
+            HRESULT phr = wrap_scalar(S_OK, &val);
+            if (FAILED(phr)) {
+                if (kstr && g_del_str) g_del_str(kstr);
+                return phr;
+            }
+            phr = wjo_put(o, kstr, val, NULL);
             (*(raw_jv_vtbl **)val)->Release(val);
             if (g_del_str) g_del_str(kstr);
             if (FAILED(phr)) return phr;
@@ -1153,10 +1304,18 @@ typedef struct jo_factory {
     void *orig_af;
 } jo_factory;
 static jo_factory g_jo_factory;
+static HRESULT __stdcall jof_QI(void *s, const GUID *iid, void **out);
+static ULONG __stdcall jof_AddRef(void *s);
+static ULONG __stdcall jof_Release(void *s);
+static HRESULT __stdcall jaf_QI(void *s, const GUID *iid, void **out);
+static HRESULT __stdcall jvf_QI(void *s, const GUID *iid, void **out);
 
 static HRESULT __stdcall jof_QI(void *s, const GUID *iid, void **out) {
+    HRESULT mq;
     (void)s;
     if (!out) return E_POINTER;
+    mq = json_offer_multiqi(&g_jo_factory.af_vtbl, jof_QI, jof_AddRef, jof_Release, iid, out);
+    if (mq != S_FALSE) return mq;
     if (eq_guid(iid, &IID_IUnknown_) || eq_guid(iid, &IID_IInspectable_) ||
         eq_guid(iid, &IID_IAgileObject_) || eq_guid(iid, &IID_IActivationFactory_)) {
         *out = &g_jo_factory.af_vtbl;
@@ -1208,6 +1367,29 @@ static HRESULT __stdcall jos_Parse(void *s, hstring_t input, void **result) {
     }
     return hr;
 }
+/* Some Wine releases expose IJsonValueStatics::TryParse as a stub.
+ * Parse the same HSTRING with the runtime parser and preserve the normal
+ * TryParse contract for invalid JSON. Never replace a valid false result. */
+static HRESULT json_try_parse(hstring_t input, void **out, boolean_t *ok)
+{
+    raw_jvs_vtbl *v = *(raw_jvs_vtbl **)g_jv_statics;
+    if (!out || !ok) return E_POINTER;
+    *out = NULL;
+    *ok = 0;
+    HRESULT hr = v->TryParse(g_jv_statics, input, out, ok);
+    if (hr != E_NOTIMPL) return hr;
+    *out = NULL;
+    *ok = 0;
+    void *val = NULL;
+    hr = v->Parse(g_jv_statics, input, &val);
+    if (hr == E_OUTOFMEMORY) return hr;
+    if (SUCCEEDED(hr) && val) {
+        *out = val;
+        *ok = 1;
+    }
+    return S_OK;
+}
+
 static HRESULT __stdcall jos_TryParse(void *s, hstring_t input, void **result, boolean_t *succeeded) {
     (void)s;
     if (result) *result = NULL;
@@ -1217,7 +1399,7 @@ static HRESULT __stdcall jos_TryParse(void *s, hstring_t input, void **result, b
     if (!g_jv_statics) return S_OK;
     void *jv = NULL;
     boolean_t ok = 0;
-    HRESULT hr = (*(raw_jvs_vtbl **)g_jv_statics)->TryParse(g_jv_statics, input, &jv, &ok);
+    HRESULT hr = json_try_parse(input, &jv, &ok);
     if (FAILED(hr) || !ok || !jv) return S_OK;
     int vt = 0;
     if (SUCCEEDED((*(raw_jv_vtbl **)jv)->get_ValueType(jv, &vt)) && vt == 5) {
@@ -1247,8 +1429,11 @@ typedef struct ja_factory {
 static ja_factory g_ja_factory;
 
 static HRESULT __stdcall jaf_QI(void *s, const GUID *iid, void **out) {
+    HRESULT mq;
     (void)s;
     if (!out) return E_POINTER;
+    mq = json_offer_multiqi(&g_ja_factory.af_vtbl, jaf_QI, jof_AddRef, jof_Release, iid, out);
+    if (mq != S_FALSE) return mq;
     if (eq_guid(iid, &IID_IUnknown_) || eq_guid(iid, &IID_IInspectable_) ||
         eq_guid(iid, &IID_IAgileObject_) || eq_guid(iid, &IID_IActivationFactory_)) {
         *out = &g_ja_factory.af_vtbl;
@@ -1290,7 +1475,7 @@ static HRESULT __stdcall jas_TryParse(void *s, hstring_t input, void **result, b
     if (!g_jv_statics) return S_OK;
     void *jv = NULL;
     boolean_t ok = 0;
-    HRESULT hr = (*(raw_jvs_vtbl **)g_jv_statics)->TryParse(g_jv_statics, input, &jv, &ok);
+    HRESULT hr = json_try_parse(input, &jv, &ok);
     if (FAILED(hr) || !ok || !jv) return S_OK;
     int vt = 0;
     if (SUCCEEDED((*(raw_jv_vtbl **)jv)->get_ValueType(jv, &vt)) && vt == 4) {
@@ -1367,8 +1552,11 @@ typedef struct jv_factory {
 static jv_factory g_jv_factory;
 
 static HRESULT __stdcall jvf_QI(void *s, const GUID *iid, void **out) {
+    HRESULT mq;
     (void)s;
     if (!out) return E_POINTER;
+    mq = json_offer_multiqi(&g_jv_factory.af_vtbl, jvf_QI, jof_AddRef, jof_Release, iid, out);
+    if (mq != S_FALSE) return mq;
     if (eq_guid(iid, &IID_IUnknown_) || eq_guid(iid, &IID_IInspectable_) ||
         eq_guid(iid, &IID_IAgileObject_) || eq_guid(iid, &IID_IActivationFactory_)) {
         *out = &g_jv_factory.af_vtbl;
@@ -1392,25 +1580,136 @@ static HRESULT __stdcall jvf_ActivateInstance(void *s, void **out) {
     return (*(raw_af_vtbl **)g_jv_factory.orig_af)->ActivateInstance(g_jv_factory.orig_af, out);
 }
 static HRESULT __stdcall jvs1_QI(void *s, const GUID *i, void **o) { return jvf_QI(s, i, o); }
+/* The Wine scalar factories implement the typed getters even on builds
+ * where IJsonValue::Stringify returns E_NOTIMPL. Cover callers serializing
+ * a standalone value, using the same encoder as object members. */
+typedef struct {
+    const raw_jv_vtbl *vt;
+    const void *stringable;
+    LONG refs;
+    void *inner;
+} scalar_value;
+
+static const void *scalar_string_vt[];
+static scalar_value *scalar_from(void *s)
+{
+    return *(const void **)s == scalar_string_vt
+        ? CONTAINING_RECORD(s, scalar_value, stringable) : (scalar_value *)s;
+}
+static ULONG WINAPI scalar_add(void *s)
+{
+    return InterlockedIncrement(&scalar_from(s)->refs);
+}
+static ULONG WINAPI scalar_release(void *s)
+{
+    scalar_value *v = scalar_from(s);
+    ULONG refs = InterlockedDecrement(&v->refs);
+    if (!refs) {
+        (*(raw_jv_vtbl **)v->inner)->Release(v->inner);
+        HeapFree(GetProcessHeap(), 0, v);
+    }
+    return refs;
+}
+static HRESULT WINAPI scalar_qi(void *s, const GUID *iid, void **out)
+{
+    scalar_value *v = scalar_from(s);
+    if (!out) return E_POINTER;
+    *out = NULL;
+    HRESULT hr = json_offer_multiqi(v, scalar_qi, scalar_add, scalar_release, iid, out);
+    if (hr != S_FALSE) return hr;
+    if (eq_guid(iid, &IID_IUnknown_) || eq_guid(iid, &IID_IInspectable_) ||
+        eq_guid(iid, &IID_IJsonValue_) || eq_guid(iid, &IID_IAgileObject_))
+        *out = v;
+    else if (eq_guid(iid, &IID_IStringable_))
+        *out = &v->stringable;
+    else return E_NOINTERFACE;
+    scalar_add(v);
+    return S_OK;
+}
+static HRESULT WINAPI scalar_text(void *s, hstring_t *out)
+{
+    wbuf b = {0};
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!g_create_str || !g_get_raw || !g_del_str) return E_FAIL;
+    HRESULT hr = append_json_value(&b, scalar_from(s)->inner);
+    if (b.oom) hr = E_OUTOFMEMORY;
+    if (SUCCEEDED(hr)) hr = g_create_str(b.p, b.len, out);
+    if (b.p) HeapFree(GetProcessHeap(), 0, b.p);
+    return hr;
+}
+static HRESULT WINAPI scalar_iids(void *s, ULONG *n, GUID **out)
+{
+    void *inner = scalar_from(s)->inner;
+    return (*(raw_jv_vtbl **)inner)->GetIids(inner, n, out);
+}
+#define SCALAR_FORWARD(method, type) \
+static HRESULT WINAPI scalar_##method(void *s, type *out) \
+{ \
+    void *inner = scalar_from(s)->inner; \
+    return (*(raw_jv_vtbl **)inner)->method(inner, out); \
+}
+SCALAR_FORWARD(GetRuntimeClassName, hstring_t)
+SCALAR_FORWARD(GetTrustLevel, int)
+SCALAR_FORWARD(get_ValueType, int)
+SCALAR_FORWARD(GetString, hstring_t)
+SCALAR_FORWARD(GetNumber, double)
+SCALAR_FORWARD(GetBoolean, boolean_t)
+SCALAR_FORWARD(GetArray, void *)
+SCALAR_FORWARD(GetObject, void *)
+#undef SCALAR_FORWARD
+static const raw_jv_vtbl scalar_vt = {
+    scalar_qi, scalar_add, scalar_release, scalar_iids, scalar_GetRuntimeClassName,
+    scalar_GetTrustLevel, scalar_get_ValueType, scalar_text, scalar_GetString,
+    scalar_GetNumber, scalar_GetBoolean, scalar_GetArray, scalar_GetObject
+};
+static const void *scalar_string_vt[] = {
+    scalar_qi, scalar_add, scalar_release, scalar_iids, scalar_GetRuntimeClassName,
+    scalar_GetTrustLevel, scalar_text
+};
+static HRESULT wrap_scalar(HRESULT hr, void **out)
+{
+    int kind;
+    if (FAILED(hr) || !out || !*out) return hr;
+    raw_jv_vtbl *vt = *(raw_jv_vtbl **)*out;
+    if (FAILED(vt->get_ValueType(*out, &kind)) || kind < 0 || kind > 3) return hr;
+    scalar_value *v = HeapAlloc(GetProcessHeap(), 0, sizeof *v);
+    if (!v) {
+        vt->Release(*out);
+        *out = NULL;
+        return E_OUTOFMEMORY;
+    }
+    v->vt = &scalar_vt;
+    v->stringable = scalar_string_vt;
+    v->refs = 1;
+    v->inner = *out;
+    *out = v;
+    return hr;
+}
+
 static HRESULT __stdcall jvs1_Parse(void *s, hstring_t in, void **out) {
     (void)s; ensure_init(); if (!g_jv_statics) return E_FAIL;
-    return (*(raw_jvs_vtbl **)g_jv_statics)->Parse(g_jv_statics, in, out);
+    return wrap_scalar((*(raw_jvs_vtbl **)g_jv_statics)->Parse(g_jv_statics, in, out), out);
 }
 static HRESULT __stdcall jvs1_TryParse(void *s, hstring_t in, void **out, boolean_t *ok) {
     (void)s; ensure_init(); if (!g_jv_statics) return E_FAIL;
-    return (*(raw_jvs_vtbl **)g_jv_statics)->TryParse(g_jv_statics, in, out, ok);
+    HRESULT hr = json_try_parse(in, out, ok);
+    if (FAILED(hr) || !ok || !*ok) return hr;
+    hr = wrap_scalar(hr, out);
+    if (FAILED(hr)) *ok = 0;
+    return hr;
 }
 static HRESULT __stdcall jvs1_CreateBool(void *s, boolean_t v, void **out) {
     (void)s; ensure_init(); if (!g_jv_statics) return E_FAIL;
-    return (*(raw_jvs_vtbl **)g_jv_statics)->CreateBooleanValue(g_jv_statics, v, out);
+    return wrap_scalar((*(raw_jvs_vtbl **)g_jv_statics)->CreateBooleanValue(g_jv_statics, v, out), out);
 }
 static HRESULT __stdcall jvs1_CreateNum(void *s, double v, void **out) {
     (void)s; ensure_init(); if (!g_jv_statics) return E_FAIL;
-    return (*(raw_jvs_vtbl **)g_jv_statics)->CreateNumberValue(g_jv_statics, v, out);
+    return wrap_scalar((*(raw_jvs_vtbl **)g_jv_statics)->CreateNumberValue(g_jv_statics, v, out), out);
 }
 static HRESULT __stdcall jvs1_CreateStr(void *s, hstring_t v, void **out) {
     (void)s; ensure_init(); if (!g_jv_statics) return E_FAIL;
-    return (*(raw_jvs_vtbl **)g_jv_statics)->CreateStringValue(g_jv_statics, v, out);
+    return wrap_scalar((*(raw_jvs_vtbl **)g_jv_statics)->CreateStringValue(g_jv_statics, v, out), out);
 }
 static HRESULT __stdcall jvs2_QI(void *s, const GUID *i, void **o) { return jvf_QI(s, i, o); }
 static HRESULT __stdcall jvs2_CreateNullValue(void *s, void **result) {
@@ -1423,7 +1722,7 @@ static HRESULT __stdcall jvs2_CreateNullValue(void *s, void **result) {
         if (SUCCEEDED(g_create_str(L"null", 4, &hs)) && hs) {
             HRESULT hr = (*(raw_jvs_vtbl **)g_jv_statics)->Parse(g_jv_statics, hs, result);
             if (g_del_str) g_del_str(hs);
-            if (SUCCEEDED(hr) && *result) return S_OK;
+            if (SUCCEEDED(hr) && *result) return wrap_scalar(hr, result);
         }
     }
     g_null_jv.jv_vtbl = g_njv_vtbl;
