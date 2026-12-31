@@ -9181,8 +9181,10 @@ typedef struct {
     unsigned char ip6[16];
 } xbl_decoded_ip;
 
-/* Extract the best routable IPv4/IPv6 address from a Windows 10 XboxLiveDeviceAddress
- * binary snapshot (version=1 + 16-byte header + count + TLV records 0x01=IPv4 / 0x02=IPv6). */
+/* Extract the best routable IPv4/IPv6 address from a Windows XboxLiveDeviceAddress
+ * binary snapshot. Byte [17] is XboxLiveNetworkAccessKind (0=Open, 1=Moderate,
+ * 2=Strict), NOT a record count; typed records run sequentially from byte [18]
+ * until EOF (0x01=4B IPv4, 0x02=16B IPv6, 0x03=1B len + hostname). */
 static int xbl_sda_extract_ip(const unsigned char *data, UINT32 len, xbl_decoded_ip *out)
 {
     int have_pub4 = 0, have_priv4 = 0, have_ip6 = 0;
@@ -9192,10 +9194,8 @@ static int xbl_sda_extract_ip(const unsigned char *data, UINT32 len, xbl_decoded
     if (!data || len < 6) return 0;
 
     if (len >= 19 && data[0] == 0x01 && data[1] == 0x00) {
-        UINT32 count = data[17];
         UINT32 pos = 18;
-        UINT32 i;
-        for (i = 0; i < count && pos < len; i++) {
+        while (pos < len) {
             unsigned char tag = data[pos++];
             if (tag == 0x01 && pos + 4 <= len) {
                 const unsigned char *a = data + pos;
@@ -9211,6 +9211,10 @@ static int xbl_sda_extract_ip(const unsigned char *data, UINT32 len, xbl_decoded
                  * NAT address is not an IPv4 endpoint for application traffic. */
                 if (!have_ip6) { memcpy(ip6, a6, 16); have_ip6 = 1; }
                 pos += 16;
+            } else if (tag == 0x03 && pos < len) {
+                UINT32 hlen = data[pos++];
+                if (pos + hlen > len) break;
+                pos += hlen;
             } else {
                 break;
             }
@@ -9234,7 +9238,6 @@ static int xbl_sda_extract_ip(const unsigned char *data, UINT32 len, xbl_decoded
     }
     return 0;
 }
-
 
 static int xbl_ep_needs_tunnel(const unsigned char *snapshot, UINT32 len)
 {

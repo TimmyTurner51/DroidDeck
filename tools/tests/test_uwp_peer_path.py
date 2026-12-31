@@ -22,6 +22,7 @@ int main(void) {
     xbl_write_sockaddr_bytes(&ip, 5101, sizeof(addr), addr);
     assert(addr[0] == 23 && addr[2] == 0x13 && addr[3] == 0xed);
     assert(!memcmp(addr + 8, mapped, 16));
+    peer[17] = 1;
     peer[35] = 1;
     peer[36] = 10;
     peer[39] = 1;
