@@ -4,7 +4,7 @@ These standalone tests exchange synthetic data between devices you control. They
 
 ## Android IPsec transport
 
-AndroidEspChannel applies two native Android transport transforms to one connected UDP socket. The test uses UDP-encapsulated ESP with AES-GCM, one fresh key and salt per direction, and separate security parameter indices. The PC uses Scapy for offline ESP encoding and authenticated decoding, with a normal connected UDP socket. There is no raw packet capture. A loopback test also checks plaintext rejection on IPv4 and IPv6.
+AndroidEspChannel applies two native Android transport transforms to one connected UDP socket. The test uses UDP-encapsulated ESP with AES-GCM, one fresh key and salt per direction per association, and separate security parameter indices. The PC uses Scapy for offline ESP encoding and authenticated decoding, with a normal connected UDP socket. There is no raw packet capture. A loopback test also checks plaintext rejection on IPv4 and IPv6.
 
 Requirements include Android 12 or later, Windows with JDK 21, Android SDK platform 35 and build tools 36.1.0, Python 3.11 or later with scapy 2.7.0 and cryptography 48.0.0, and a reservation-aware DroidDeck control tool. Older UWP branches need the path to the newer tool. Both devices must have private Wi-Fi IPv4 addresses in the same /24. The test uses wlan0 and high ephemeral ports.
 
@@ -22,20 +22,34 @@ The runner reserves the phone, checks for an existing lab package, installs the 
 The independent Java channel uses Bouncy Castle DTLS 1.2 with a one-use random PSK and ephemeral ECDH. Put Maven Central artifacts bcprov-jdk18on, bcutil-jdk18on and bctls-jdk18on version 1.87 into dtls. No dependencies or binaries are included. Run from dtls.
 
 ```powershell
-javac --release 8 -cp "*" -d classes PeerChannel.java PeerCheck.java
+javac --release 8 -cp "*" -d classes PeerChannel.java PeerCheck.java TeredoLabTransport.java
 python -B check.py
+python -B check.py --direct
+python -B check_frame.py
 ```
 
 The check runs two local peers. PeerCheck also supports separate machines when a trusted orchestrator supplies the other bound port and the fresh 32-byte secret as two ASCII lines on stdin, the latter hex-encoded. Never supply a real credential. Test authentication has no relationship to Xbox endpoint readiness.
 
+## Direct peer test
+
+The direct test exercises a subset of [RFC 4380](https://www.rfc-editor.org/rfc/rfc4380.html). Both outer UDP sockets are pinned to one another on private IPv4. The peers exchange 40-byte IPv6 bubbles, then carry IPv6 UDP datagrams with DTLS inside. The server and mapped addresses encoded in the inner addresses use documentation ranges. These values are never installed as interface addresses or used as actual outer destinations. A bubble proves no identity. Only the separate DTLS handshake authenticates the lab peer.
+
+For separate machines append the fourth argument `direct` to both PeerCheck commands. Exchange the port printed by each side and the same fresh lab secret through a trusted control channel. The receiving side uses `accept` and the initiating side uses `connect`. Use the physical local and remote LAN addresses as arguments two and three. For Android, compile the classes and BC libraries into a DEX JAR using D8 with min API 28. The independent Python frame test requires Scapy and checks the transmitted bubble and the first encapsulated UDP datagram over loopback.
+
+## Association lifetime
+
+The Android responder starts in WAITING_FOR_PEER and rejects sends until it receives protected data. It becomes ACTIVE after the first protected receive. A receive timeout, 64 successful sends or the absolute lifetime retires the association. Explicit close is idempotent. The hardware check uses 16 round trips per active generation, a 700 ms idle timeout, a second association with fresh keys and SPIs on the same ports, and a third unused pair with a short absolute lifetime. This is replacement after teardown, not seamless rekeying.
+
 ## Boundary
 
-The IPsec check provisions its lab associations out of band. It does not perform IKE, Teredo traversal, Xbox peer authorization or rekeying. The DTLS and IPsec tests are separate. The Xbox endpoint API must leave control with the authorized provider. Never infer a successful Xbox relationship from a passing test.
+The IPsec check provisions its lab associations out of band. It does not perform IKE, public Teredo qualification, NAT traversal, Xbox peer authorization or rekeying. The DTLS and IPsec tests are separate. The Xbox endpoint API must leave control with the authorized provider. Never infer a successful Xbox relationship from a passing test.
 
 ## Observed hardware results
 
-A Windows PC and a RedMagic 10 Pro completed 16 protected IPv4 exchanges per run with Android's native IPsec transport. The test repeated successfully after packaging. Both Android loopback paths rejected an unprotected datagram after the sender removed its transforms. The PC used the reference implementation, not Windows Xbox services.
+A Windows PC and a RedMagic 10 Pro completed 32 protected IPv4 exchanges across two active associations per run with Android's native IPsec transport. The test repeated successfully after packaging. Both Android loopback paths rejected an unprotected datagram after the sender removed its transforms. The PC used the reference implementation, not Windows Xbox services.
 
-The separate DTLS channel passed 40 round trips on Wi-Fi IPv4 and another 40 over interface-scoped IPv6 link-local. The mismatched key did not authenticate. The same LAN's IPv6 unique-local address timed out even with a stable source address. No Teredo test or Xbox peer authorization occurred.
+The separate DTLS channel passed 40 round trips on Wi-Fi IPv4 and another 40 over interface-scoped IPv6 link-local. The mismatched key did not authenticate. The same LAN's IPv6 unique-local address timed out even with a stable source address. The direct Teredo-format lab ran 40 additional encrypted round trips over Wi-Fi and failed closed with mismatched keys. No public Teredo server, relay or Xbox authorization was used.
 
 [Android IpSecManager](https://developer.android.com/reference/android/net/IpSecManager) provides socket transforms. [XboxLiveEndpointPair](https://learn.microsoft.com/en-us/uwp/api/windows.networking.xboxlive.xboxliveendpointpair) adds provider-managed path selection, peer security and lifetime. [Multiplayer Session Directory](https://learn.microsoft.com/en-us/gaming/gdk/docs/services/multiplayer/mpsd/live-mpsd-overview) supplies session and address information. The lab does not turn session data into peer credentials.
+
+The published [CreateEndpointPairAsync interface](https://learn.microsoft.com/en-us/uwp/api/windows.networking.xboxlive.xboxliveendpointpairtemplate.createendpointpairasync) takes a device address and optional behaviors. It exposes no parameter for importing matchmaking credentials. The [creation status API](https://learn.microsoft.com/en-us/uwp/api/windows.networking.xboxlive.xboxliveendpointpaircreationstatus) distinguishes path failure from rejection of either system's authorization. Preserve those outcomes when integrating an authorized provider. A path failure alone does not establish that an authorization request failed.
