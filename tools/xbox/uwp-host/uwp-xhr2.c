@@ -90,11 +90,30 @@ enum {
     XHR2_PROP_REPORT_REDIRECT_STATUS = 4,
 };
 
+static int session_resource(const WCHAR *path)
+{
+    static const WCHAR *parts[] = {L"/serviceconfigs/", L"/sessiontemplates/", L"/sessions/"};
+    for (unsigned i=0; i<3; i++) {
+        size_t n = wcslen(parts[i]);
+        if (_wcsnicmp(path, parts[i], n)) return 0;
+        path += n;
+        n = wcscspn(path, L"/?#");
+        if (!n) return 0;
+        path += n;
+    }
+    return *path != L'/';
+}
+
 static const WCHAR *xhr2_trace_url(const WCHAR *url, WCHAR *buf, size_t cap)
 {
     const WCHAR *end;
     size_t len;
     if (!url || !cap) return L"";
+    static const WCHAR directory[] = L"https://sessiondirectory.xboxlive.com/";
+    static const WCHAR explicit_port[] = L"https://sessiondirectory.xboxlive.com:443/";
+    if ((!_wcsnicmp(url, directory, wcslen(directory)) && session_resource(url+wcslen(directory)-1)) ||
+        (!_wcsnicmp(url, explicit_port, wcslen(explicit_port)) && session_resource(url+wcslen(explicit_port)-1)))
+        url = L"https://sessiondirectory.xboxlive.com/sessions/[redacted]";
     end = wcspbrk(url, L"?#");
     len = end ? (size_t)(end - url) : wcslen(url);
     if (len >= cap) len = cap - 1;
@@ -471,20 +490,6 @@ static HRESULT __stdcall xhr2_Open(xhr2_obj *self, const WCHAR *method, const WC
     if (old_cb) old_cb->lpVtbl->Release(old_cb);
     if (!self->method || !self->url) return E_OUTOFMEMORY;
     return S_OK;
-}
-
-static int session_resource(const WCHAR *path)
-{
-    static const WCHAR *parts[] = {L"/serviceconfigs/", L"/sessiontemplates/", L"/sessions/"};
-    for (unsigned i=0; i<3; i++) {
-        size_t n = wcslen(parts[i]);
-        if (_wcsnicmp(path, parts[i], n)) return 0;
-        path += n;
-        n = wcscspn(path, L"/?#");
-        if (!n) return 0;
-        path += n;
-    }
-    return *path != L'/';
 }
 
 static int parse_http_url(const WCHAR *url, int *is_https, WCHAR *host, size_t host_cap,

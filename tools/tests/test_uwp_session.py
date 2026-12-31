@@ -39,6 +39,12 @@ static int widen(const char *s, int len, WCHAR *out) {
 DRIVER = r"""
 int main(void) {
     WCHAR resource[2048];
+    xhr2_trace_url(L"https://sessiondirectory.xboxlive.com/serviceconfigs/a/sessionTemplates/b/sessions/private?x",resource,2048);
+    assert(!wcsstr(resource,L"private") && wcsstr(resource,L"[redacted]"));
+    xhr2_trace_url(L"https://sessiondirectory.xboxlive.com:443/serviceconfigs/a/sessionTemplates/b/sessions/private",resource,2048);
+    assert(!wcsstr(resource,L"private"));
+    xhr2_trace_url(L"https://example.com/ok?secret",resource,2048);
+    assert(!wcscmp(resource,L"https://example.com/ok"));
     assert(session_resource(L"/serviceconfigs/a/sessionTemplates/b/sessions/c?x"));
     assert(!session_resource(L"/serviceconfigs/a/sessionTemplates/b/sessions/c/extra"));
     assert(!session_resource(L"/other?x=/serviceconfigs/a/sessionTemplates/b/sessions/c"));
@@ -76,7 +82,7 @@ def program():
     ws = s[s.index("static void wjo_skip_ws"):s.index("static int wjo_hex_digit")]
     parser = s[s.index("static int wjo_skip_json_value"):s.index("static HRESULT wrap_scalar(HRESULT hr, void **out);")]
     xhr = SOURCE.with_name("uwp-xhr2.c").read_text(encoding="utf8")
-    path = xhr[xhr.index("static int session_resource("):xhr.index("static int parse_http_url(")]
+    path = xhr[xhr.index("static int session_resource("):xhr.index("typedef HRESULT (WINAPI *xhr2_pfn_CoGetApartmentType)")]
     return PRE + ws + parser + path + DRIVER
 
 

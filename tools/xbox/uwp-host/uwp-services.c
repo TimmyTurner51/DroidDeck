@@ -8550,14 +8550,7 @@ static HRESULT xbl_devaddr_from_bytes(const unsigned char *data, UINT32 len, voi
         memcpy(obj->snapshot, data, len);
         obj->snapshot_len = len;
         obj->is_valid = TRUE;
-        {
-            char hex[80];
-            UINT32 hi, show = len < 24 ? len : 24;
-            for (hi = 0; hi < show; hi++)
-                snprintf(hex + hi * 2, sizeof(hex) - hi * 2, "%02x", (unsigned)data[hi]);
-            hex[show * 2] = '\0';
-            svc_tracef("xbl_devaddr from_bytes len=%u hex=%s", len, hex);
-        }
+        svc_tracef("xbl_devaddr from_bytes len=%u", len);
     }
     *out = obj;
     return S_OK;
