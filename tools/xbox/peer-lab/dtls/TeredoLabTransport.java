@@ -13,7 +13,7 @@ final class TeredoLabTransport implements DatagramTransport {
     private final DatagramSocket udp;
     private final byte[] here, there;
     private final int src, dst;
-    private final boolean responder;
+    private final boolean responder, simultaneous;
     private boolean confirmed;
     private int replies;
 
@@ -26,6 +26,7 @@ final class TeredoLabTransport implements DatagramTransport {
     TeredoLabTransport(DatagramSocket socket, boolean accept, byte[] srcAddress, byte[] dstAddress) throws IOException {
         udp = socket;
         responder = accept;
+        simultaneous = srcAddress!=null && !local(socket.getInetAddress());
         if (!udp.isConnected()) throw new IOException("Missing peer");
         if (srcAddress==null && dstAddress==null) {
             if (!local(udp.getLocalAddress()) || !local(udp.getInetAddress()))
@@ -38,7 +39,7 @@ final class TeredoLabTransport implements DatagramTransport {
         }
         src = accept ? 52001 : 52002;
         dst = accept ? 52002 : 52001;
-        if (accept) {
+        if (accept && !simultaneous) {
             awaitBubble(7500);
         } else {
             for (int i = 0; i < 3 && !confirmed; ++i) {
@@ -105,7 +106,7 @@ final class TeredoLabTransport implements DatagramTransport {
                     !Arrays.equals(there,Arrays.copyOfRange(raw,8,24)) ||
                     !Arrays.equals(here,Arrays.copyOfRange(raw,24,40))) continue;
             if (n==40 && raw[6]==59) {
-                if (responder && replies<3) { bubble(); replies++; }
+                if ((responder && replies<3) || (simultaneous && !confirmed)) { bubble(); replies++; }
                 confirmed=true;
                 if (buf==null) return 0;
                 continue;
