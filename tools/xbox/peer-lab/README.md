@@ -1,0 +1,33 @@
+# Local peer transport lab
+
+These standalone tests exchange synthetic data between devices you control. They do not register an Xbox provider or use any game, account, Xbox service, saved credential or external relay. Use an isolated, trusted LAN and an authorized USB device. Neither test is a production key-management implementation.
+
+## Android IPsec transport
+
+AndroidEspChannel applies two native Android transport transforms to one connected UDP socket. The test uses UDP-encapsulated ESP with AES-GCM, one fresh key and salt per direction, and separate security parameter indices. The PC uses Scapy for offline ESP encoding and authenticated decoding, with a normal connected UDP socket. There is no raw packet capture. A loopback test also checks plaintext rejection on IPv4 and IPv6.
+
+Requirements include Android 12 or later, Windows with JDK 21, Android SDK platform 35 and build tools 36.1.0, Python 3.11 or later with scapy 2.7.0 and cryptography 48.0.0, and a reservation-aware DroidDeck control tool. Older UWP branches need the path to the newer tool. Both devices must have private Wi-Fi IPv4 addresses in the same /24. The test uses wlan0 and high ephemeral ports.
+
+Run from this directory in PowerShell with the device idle. Build the test package locally and use only that APK.
+
+```powershell
+.\android\build.ps1
+python -B check_esp.py --ctl <path-to-droiddeckctl> --serial <USB-serial>
+```
+
+The runner reserves the phone, checks for an existing lab package, installs the test package and transfers one-use lab parameters through ADB stdin. The app unlinks its private configuration on open. The runner removes its own package and releases the phone on exit. If interrupted by USB loss, verify removal of org.droiddeck.lab.ipsec28 before another run. The test does not change firewall policies or request root.
+
+## DTLS transport
+
+The independent Java channel uses Bouncy Castle DTLS 1.2 with a one-use random PSK and ephemeral ECDH. Put Maven Central artifacts bcprov-jdk18on, bcutil-jdk18on and bctls-jdk18on version 1.87 into dtls. No dependencies or binaries are included. Run from dtls.
+
+```powershell
+javac --release 8 -cp "*" -d classes PeerChannel.java PeerCheck.java
+python -B check.py
+```
+
+The check runs two local peers. PeerCheck also supports separate machines when a trusted orchestrator supplies the other bound port and the fresh 32-byte secret as two ASCII lines on stdin, the latter hex-encoded. Never supply a real credential. Test authentication has no relationship to Xbox endpoint readiness.
+
+## Boundary
+
+The IPsec check provisions its lab associations out of band. It does not perform IKE, Teredo traversal, Xbox peer authorization or rekeying. The DTLS and IPsec tests are separate. The Xbox endpoint API must leave control with the authorized provider. Never infer a successful Xbox relationship from a passing test.

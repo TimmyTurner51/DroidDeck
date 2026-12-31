@@ -1,0 +1,7 @@
+*.apk
+*.idsig
+*.dex
+*.p12
+*.jar
+classes/
+__pycache__/

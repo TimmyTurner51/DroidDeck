@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.droiddeck.lab.ipsec28">
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application android:debuggable="true" android:allowBackup="false" android:label="DroidDeck IPsec test"/>
+    <instrumentation android:name="org.droiddeck.peer.IpsecCheck" android:targetPackage="org.droiddeck.lab.ipsec28"/>
+</manifest>
