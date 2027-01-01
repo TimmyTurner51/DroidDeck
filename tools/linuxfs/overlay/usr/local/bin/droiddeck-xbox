@@ -238,7 +238,9 @@ def xbox_provider_classes(installed, servers):
     if classes & servers:
         return classes
     paths = {key.casefold(): value.casefold() for key, value in installed.items()}
-    dlls = {paths.get(key, '') for key in classes}
+    # Pair lookup is independent of template-based creation.
+    lookup = 'windows.networking.xboxlive.xboxliveendpointpair'
+    dlls = {paths.get(key, '') for key in classes if key != lookup or key in paths}
     if len(dlls) != 1:
         return set()
     dll = dlls.pop()

@@ -18,13 +18,14 @@ PRE = r"""
 #define E_UNEXPECTED (-2)
 #define E_OUTOFMEMORY (-3)
 #define REGDB_E_CLASSNOTREG (-4)
+#define E_NOTIMPL (-5)
 typedef wchar_t WCHAR;
 typedef const WCHAR *hstring_t;
 typedef uint32_t UINT32;
 typedef int32_t HRESULT;
 typedef struct { unsigned a,b,c,d[8]; } GUID;
 static GUID svc_iid_xbl_ept_statics, svc_iid_xbl_devaddr_statics;
-static int xbl_ept_static, xbl_devaddr_static, pair, remote, operation;
+static int xbl_ept_static, xbl_devaddr_static, remote, operation;
 static int mode, calls, releases, overload, deleted;
 static void svc_tracef(const char *fmt,const char *stage,unsigned long hr) {
     (void)fmt; (void)stage; (void)hr;
@@ -39,13 +40,16 @@ static xbl_platform_templates tf, *tp=&tf;
 static xbl_platform_addresses af, *ap=&af;
 static xbl_platform_template tv, *t=&tv;
 static HRESULT xbl_platform_factory(const WCHAR *name, const GUID *id, void **out) {
-    assert(name);
+    assert(!wcscmp(name, id==&svc_iid_xbl_ept_statics ?
+        L"Windows.Networking.XboxLive.XboxLiveEndpointPairTemplate" :
+        L"Windows.Networking.XboxLive.XboxLiveDeviceAddress"));
     if (mode==1) return REGDB_E_CLASSNOTREG;
     if (id==&svc_iid_xbl_ept_statics)
-        *out=mode==2 ? (void *)&xbl_ept_static : (void *)&tp;
-    else if (id==&svc_iid_xbl_devaddr_statics)
-        *out=mode==3 ? (void *)&xbl_devaddr_static : (void *)&ap;
-    else *out=&pair;
+        *out=mode==2 || mode==8 ? (void *)&xbl_ept_static : (void *)&tp;
+    else if (id==&svc_iid_xbl_devaddr_statics) {
+        if (mode==9) return -90;
+        *out=mode==3 || mode==8 ? (void *)&xbl_devaddr_static : (void *)&ap;
+    } else assert(0);
     return 0;
 }
 static HRESULT by_name(void *obj,hstring_t name,void **out) {
@@ -82,9 +86,9 @@ MAIN = r"""
 int main(void) {
     tf.by_name=by_name; af.from_bytes=from_bytes;
     tv.create=plain; tv.create_flags=flags; tv.ports=ports; tv.ports_flags=both;
-    int expected[]={0,-4,-4,-4,-40,-50,-60,-2};
-    int counts[]={5,0,3,3,3,4,5,5};
-    for(mode=0;mode<8;mode++) for(overload=0;overload<4;overload++) {
+    int expected[]={0,-4,-5,-5,-40,-50,-60,-2,-5,-90};
+    int counts[]={4,0,2,2,2,3,4,4,2,1};
+    for(mode=0;mode<10;mode++) for(overload=0;overload<4;overload++) {
         calls=releases=deleted=0;
         int available=-1;
         void *result=&remote;
@@ -92,8 +96,8 @@ int main(void) {
                                        L"5000",L"5100",1,&available,&result);
         assert(hr==expected[mode] && releases==counts[mode]);
         assert(result==(mode==0 ? &operation : NULL));
-        assert(available==(mode==0 || mode>=4) && deleted==available);
-        assert(calls==(mode==0 || mode>=6));
+        assert(available==(mode==0 || (mode>=4 && mode<=7)) && deleted==available);
+        assert(calls==(mode==0 || mode==6 || mode==7));
     }
     return 0;
 }

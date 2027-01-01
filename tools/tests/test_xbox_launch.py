@@ -416,7 +416,7 @@ class XboxLaunchTest(unittest.TestCase):
                 xbox['register_classes']('/selected/proton', prefix, {}, {'uwp-host.dll': (name,)})
             child.assert_not_called()
 
-    def test_wine_xbox_provider_requires_one_complete_external_family(self):
+    def test_wine_xbox_provider_can_create_without_pair_lookup(self):
         names = ['Windows.Networking.XboxLive.XboxLive' + suffix for suffix in
                  ('DeviceAddress', 'EndpointPairTemplate', 'QualityOfServiceMeasurement', 'EndpointPair')]
         select = xbox['xbox_provider_classes']
@@ -437,7 +437,11 @@ class XboxLaunchTest(unittest.TestCase):
         family[names[-1]] = 'other.dll'
         self.assertFalse(select(family, set()))
         del family[names[-1]]
-        self.assertFalse(select(family, set()))
+        self.assertEqual(select(family, set()), {name.casefold() for name in names})
+        for name in names[:-1]:
+            incomplete = family.copy()
+            del incomplete[name]
+            self.assertFalse(select(incomplete, set()))
 
     def test_xbox_service_registration_survives_host_staging(self):
         classes = [name for name in xbox['UWP_CLASSES'] if name.startswith('Windows.Networking.XboxLive.')]

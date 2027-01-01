@@ -10048,25 +10048,22 @@ static HRESULT xbl_platform_create(const WCHAR *name, const unsigned char *snaps
                                    enum xbl_create_kind kind, hstring_t local, hstring_t remote,
                                    UINT32 flags, int *available, void **out)
 {
-    static const GUID pair_iid = {0x64316b30,0x217a,0x4243,{0x8e,0xe1,0x67,0x29,0x28,0x1d,0x27,0xdb}};
-    void *pairs = NULL, *templates = NULL, *addresses = NULL, *tmpl = NULL, *addr = NULL;
+    void *templates = NULL, *addresses = NULL, *tmpl = NULL, *addr = NULL;
     hstring_t key = NULL;
-    const char *stage = "pair-statics";
+    const char *stage = "template-statics";
     *available = 0;
     *out = NULL;
-    HRESULT hr = xbl_platform_factory(L"Windows.Networking.XboxLive.XboxLiveEndpointPair", &pair_iid, &pairs);
-    if (FAILED(hr)) goto done;
-    stage = "template-statics";
-    hr = xbl_platform_factory(L"Windows.Networking.XboxLive.XboxLiveEndpointPairTemplate",
-                              &svc_iid_xbl_ept_statics, &templates);
+    HRESULT hr = xbl_platform_factory(L"Windows.Networking.XboxLive.XboxLiveEndpointPairTemplate",
+                                      &svc_iid_xbl_ept_statics, &templates);
     if (FAILED(hr)) goto done;
     stage = "address-statics";
     hr = xbl_platform_factory(L"Windows.Networking.XboxLive.XboxLiveDeviceAddress",
                               &svc_iid_xbl_devaddr_statics, &addresses);
     if (FAILED(hr)) goto done;
     if (templates == &xbl_ept_static || addresses == &xbl_devaddr_static) {
-        stage = "shim";
-        hr = REGDB_E_CLASSNOTREG;
+        stage = templates != &xbl_ept_static ? "host-address" :
+                addresses != &xbl_devaddr_static ? "host-template" : "host-template-and-address";
+        hr = E_NOTIMPL;
         goto done;
     }
 
@@ -10102,7 +10099,6 @@ done:
     xbl_platform_release(tmpl);
     xbl_platform_release(addresses);
     xbl_platform_release(templates);
-    xbl_platform_release(pairs);
     return hr;
 }
 
